@@ -1,0 +1,492 @@
+
+@import "./fonts.css";
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --font-sans: "Inter", "HarmonyOS Sans SC", sans-serif;
+  --font-heading: "Inter", "HarmonyOS Sans SC", sans-serif;
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+html,
+body,
+button,
+input,
+textarea,
+select {
+  font-family: var(--font-sans);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 9%) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-color: rgb(255 255 255 / 7%);
+  background-clip: padding-box;
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background-color: rgb(255 255 255 / 18%);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(255 255 255 / 30%);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+svg.lucide {
+  stroke-width: 1.5;
+}
+
+:root[data-theme="light"] * {
+  scrollbar-color: rgb(31 49 44 / 16%) transparent;
+}
+
+:root[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background-color: rgb(31 49 44 / 8%);
+}
+
+:root[data-theme="light"] *:hover::-webkit-scrollbar-thumb {
+  background-color: rgb(31 49 44 / 20%);
+}
+
+:root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(31 49 44 / 32%);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f5f3;
+  --app-sidebar: #e9eeeb;
+  --surface: #ffffff;
+  --surface-strong: #ffffff;
+  --surface-hover: #dfe7e3;
+  --app-border: #ced8d2;
+  --app-border-strong: #b9c6bf;
+  --text: #1d2926;
+  --text-muted: #52645f;
+  --text-subtle: #70807b;
+  --brand: #385fc8;
+  --brand-hover: #456dd8;
+  --focus: #315fd0;
+  color: var(--text);
+  background: var(--bg);
+}
+
+:root[data-theme="light"] body,
+:root[data-theme="light"] #app {
+  background: var(--bg);
+}
+
+:root[data-theme="light"] .app-shell,
+:root[data-theme="light"] .workspace-main,
+:root[data-theme="light"] .workspace-toolbar,
+:root[data-theme="light"] .canvas {
+  background: var(--bg);
+  color: var(--text);
+}
+
+:root[data-theme="light"] .sidebar {
+  border-right-color: #cdd8d2;
+  background: var(--app-sidebar);
+}
+
+:root[data-theme="light"] .window-topbar {
+  border-bottom-color: #cdd8d2;
+  background: var(--app-sidebar);
+}
+
+:root[data-theme="light"] .window-wordmark {
+  color: #172421;
+}
+
+:root[data-theme="light"] .topbar-icon-button,
+:root[data-theme="light"] .toolbar-button {
+  color: #536760;
+}
+
+:root[data-theme="light"] .topbar-icon-button:hover,
+:root[data-theme="light"] .toolbar-button:hover:not(:disabled),
+:root[data-theme="light"] .toolbar-button.selected {
+  background: #d7e2dc;
+  color: #172421;
+}
+
+:root[data-theme="light"] .window-control {
+  color: #4b5f59;
+}
+
+:root[data-theme="light"] .window-control:hover {
+  background: #d7e2dc;
+  color: #172421;
+}
+
+:root[data-theme="light"] .window-control.close-control:hover {
+  background: #d93d35;
+  color: #fff;
+}
+
+:root[data-theme="light"] .sidebar-search,
+:root[data-theme="light"] .quick-menu,
+:root[data-theme="light"] .mode-picker select option {
+  border-color: var(--app-border);
+  background: #fff;
+  color: var(--text);
+}
+
+:root[data-theme="light"] .sidebar-search input,
+:root[data-theme="light"] .mode-picker select {
+  color: var(--text);
+}
+
+:root[data-theme="light"] .primary-nav-item {
+  color: #3d514b;
+}
+
+:root[data-theme="light"] .primary-nav-item svg {
+  color: #60736d;
+}
+
+:root[data-theme="light"] .primary-nav-item:hover,
+:root[data-theme="light"] .project-folder:hover,
+:root[data-theme="light"] .project-session:hover:not(:disabled),
+:root[data-theme="light"] .settings-row:hover {
+  background: #dae4df;
+  color: #172421;
+}
+
+:root[data-theme="light"] .primary-nav-item.active {
+  background: #cbd9d2;
+  color: #13221f;
+}
+
+:root[data-theme="light"] .primary-nav-item.active svg {
+  color: #315fb8;
+}
+
+:root[data-theme="light"] .projects-panel {
+  border-top-color: #cfd9d4;
+}
+
+:root[data-theme="light"] .projects-heading,
+:root[data-theme="light"] .project-folder,
+:root[data-theme="light"] .project-session,
+:root[data-theme="light"] .settings-row {
+  color: #40544e;
+}
+
+:root[data-theme="light"] .project-session.active {
+  background: #d2dfd9;
+  color: #14231f;
+}
+
+:root[data-theme="light"] .toolbar-status {
+  color: #61736e;
+}
+
+:root[data-theme="light"] .halftone-art {
+  opacity: 0.45;
+}
+
+:root[data-theme="light"] .welcome-stage h1 {
+  color: #1c2a27;
+}
+
+:root[data-theme="light"] .context-tray {
+  border-color: var(--app-border);
+  background: #e6ece9;
+}
+
+:root[data-theme="light"] .context-chip,
+:root[data-theme="light"] .mode-picker,
+:root[data-theme="light"] .composer-icon-button {
+  color: #344842;
+}
+
+:root[data-theme="light"] .context-chip:hover,
+:root[data-theme="light"] .mode-picker:hover,
+:root[data-theme="light"] .composer-icon-button:hover {
+  background: #d5dfda;
+}
+
+:root[data-theme="light"] .composer-box,
+:root[data-theme="light"] .chat-input-box {
+  border-color: #b9c7c0;
+  background: #fff;
+  box-shadow: 0 12px 28px rgb(39 58 52 / 12%);
+}
+
+:root[data-theme="light"] .composer-box textarea,
+:root[data-theme="light"] .chat-input-box textarea {
+  color: #172421;
+}
+
+:root[data-theme="light"] .send-label {
+  color: #5e716b;
+}
+
+:root[data-theme="light"] .quick-menu {
+  box-shadow: 0 12px 28px rgb(39 58 52 / 18%);
+}
+
+:root[data-theme="light"] .quick-menu button {
+  color: #344842;
+}
+
+:root[data-theme="light"] .quick-menu button:hover {
+  background: #e2eae6;
+  color: #172421;
+}
+
+:root[data-theme="light"] .inspector-drawer {
+  border-color: var(--app-border);
+  background: #f8faf9;
+  color: var(--text);
+  box-shadow: 0 18px 42px rgb(35 53 47 / 18%);
+}
+
+:root[data-theme="light"] .drawer-header,
+:root[data-theme="light"] .drawer-tabs button.active {
+  background: #edf2ef;
+  color: var(--text);
+}
+
+:root[data-theme="light"] .drawer-tabs {
+  background: #e2e9e5;
+}
+
+:root[data-theme="light"] .session-panel dd {
+  color: #2f433d;
+}
+
+:root[data-theme="light"] .event-stream,
+:root[data-theme="light"] .session-panel dl,
+:root[data-theme="light"] .session-panel dl div {
+  border-color: #d4ddd8;
+}
+
+:root[data-theme="light"] .event-row {
+  color: #344842;
+}
+
+:root[data-theme="light"] .paper-workspace,
+:root[data-theme="light"] .reader-pane {
+  background: #eef2ef;
+}
+
+:root[data-theme="light"] .reader-toolbar,
+:root[data-theme="light"] .paper-chat,
+:root[data-theme="light"] .chat-header,
+:root[data-theme="light"] .chat-composer {
+  border-color: #d0dad5;
+  background: #f8faf9;
+}
+
+:root[data-theme="light"] .document-title strong,
+:root[data-theme="light"] .chat-heading strong {
+  color: #22322e;
+}
+
+:root[data-theme="light"] .reader-tool-button,
+:root[data-theme="light"] .zoom-value {
+  color: #52655f;
+}
+
+:root[data-theme="light"] .reader-tool-button:hover:not(:disabled),
+:root[data-theme="light"] .reader-tool-button.active,
+:root[data-theme="light"] .zoom-value:hover {
+  background: #dce6e1;
+  color: #172421;
+}
+
+:root[data-theme="light"] .pdf-scroll {
+  background: #dfe5e2;
+}
+
+:root[data-theme="light"] .page-placeholder {
+  background: #eef1ef;
+}
+
+:root[data-theme="light"] .chat-empty strong,
+:root[data-theme="light"] .markdown-body {
+  color: #2f433d;
+}
+
+:root[data-theme="light"] .quick-prompts button {
+  border-color: #c5d2cc;
+  background: #edf3f0;
+  color: #355c54;
+}
+
+:root[data-theme="light"] .quick-prompts button:hover:not(:disabled) {
+  background: #dce8e3;
+}
+
+:root[data-theme="light"] .chat-input-footer span {
+  color: #687b75;
+}
+
+:root[data-theme="light"] .reader-side-panel,
+:root[data-theme="light"] .search-panel {
+  border-color: var(--app-border);
+  background: #f8faf9;
+  color: var(--text);
+}
+
+:root[data-theme="light"] .search-input-row input {
+  color: var(--text);
+}
+
+:root[data-theme="light"] .outline-item,
+:root[data-theme="light"] .figure-item {
+  color: #354a44;
+}
+
+:root[data-theme="light"] .outline-item:hover,
+:root[data-theme="light"] .figure-item:hover {
+  background: #e1e9e5;
+  color: #172421;
+}
+
+@theme inline {
+  --font-sans: "Inter", "HarmonyOS Sans SC", sans-serif;
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}

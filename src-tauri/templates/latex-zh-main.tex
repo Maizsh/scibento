@@ -1,0 +1,27 @@
+\documentclass[UTF8,a4paper,11pt,fontset=fandol]{ctexart}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue}
+
+\title{论文标题}
+\author{作者姓名 \\ 单位名称}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+请在这里填写论文摘要。摘要应概括研究问题、方法、主要结果与结论。
+
+\noindent\textbf{关键词：}关键词一；关键词二；关键词三
+\end{abstract}
+
+\input{sections/introduction}
+\input{sections/methods}
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}
