@@ -1,0 +1,2100 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>SciBento · 论文工作台原型</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: #202b30;
+      font:
+        14px/1.55 -apple-system,
+        BlinkMacSystemFont,
+        "PingFang SC",
+        sans-serif;
+      --line: #e4e9e8;
+      --muted: #606e75;
+      --green: #086d60;
+      --light: #e1f2ed;
+      --bg: #f6f8f8;
+      --white: #fff;
+      background: var(--white);
+    }
+    button,
+    input,
+    textarea {
+      color: inherit;
+      font: inherit;
+      border: 0;
+      background: none;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 7px 10px;
+      cursor: pointer;
+      border-radius: 7px;
+      white-space: nowrap;
+      transition: background 0.16s;
+    }
+    button:hover {
+      background: #8496991c;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid #1c9c89;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    svg.i {
+      width: 17px;
+      height: 17px;
+      flex: none;
+      vertical-align: -4px;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 27px;
+      letter-spacing: -0.7px;
+    }
+    h2 {
+      font-size: 16px;
+    }
+    small,
+    .sub {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .sub {
+      display: block;
+      margin-top: 4px;
+      font-weight: 400;
+    }
+    .flex,
+    .bar,
+    header,
+    .title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .push {
+      margin-left: auto;
+    }
+    .fill {
+      flex: 1;
+      min-width: 0;
+    }
+    .col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+    }
+    #app {
+      height: 100dvh;
+      display: flex;
+      overflow: hidden;
+    }
+    aside {
+      width: 219px;
+      background: var(--bg);
+      padding: 0 12px 15px;
+      border-right: 1px solid var(--line);
+      overflow: auto;
+      flex: none;
+    }
+    .brand {
+      height: 65px;
+      font: bold 19px Arial;
+      letter-spacing: -0.7px;
+      padding: 0 10px;
+    }
+    .mark {
+      display: grid;
+      grid-template-columns: 13px 8px;
+      gap: 2px;
+      transform: rotate(-9deg);
+    }
+    .mark b {
+      height: 10px;
+      background: var(--green);
+      border-radius: 3px;
+    }
+    .mark b:nth-child(2),
+    .mark b:nth-child(3) {
+      background: #58ad98;
+    }
+    aside button,
+    .tree button {
+      width: 100%;
+      margin: 1px 0;
+      text-align: left;
+    }
+    .on,
+    .on:hover {
+      color: var(--green);
+      background: var(--light);
+      font-weight: 550;
+    }
+    .group {
+      margin: 30px 10px 9px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .indent {
+      margin-left: 18px;
+      padding-left: 9px;
+      border-left: 1px solid var(--line);
+    }
+    .indent button {
+      font-size: 13px;
+    }
+    .foot {
+      margin-top: auto;
+      padding: 30px 9px 0;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .avatar {
+      display: grid;
+      place-items: center;
+      width: 29px;
+      height: 29px;
+      border-radius: 50%;
+      background: #e7e2d4;
+      color: #695632;
+    }
+    header,
+    .bar {
+      min-height: 52px;
+      padding: 0 17px;
+      border-bottom: 1px solid var(--line);
+      flex: none;
+      gap: 5px;
+    }
+    header {
+      height: 56px;
+    }
+    header button,
+    .bar button {
+      font-size: 13px;
+    }
+    .tabs {
+      display: flex;
+      overflow: auto;
+      scrollbar-width: none;
+      gap: 4px;
+    }
+    .key {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--bg);
+    }
+    .page {
+      overflow: auto;
+      flex: 1;
+    }
+    .center {
+      max-width: 1030px;
+      padding: clamp(28px, 4vw, 62px) 5% 48px;
+      margin: auto;
+    }
+    .title {
+      margin: 34px 0 15px;
+      min-height: 30px;
+    }
+    .primary,
+    .primary:hover {
+      background: #086d60;
+      color: white;
+    }
+    .primary:hover {
+      background: #09584f;
+    }
+    .hero {
+      position: relative;
+      overflow: hidden;
+      isolation: isolate;
+      border-radius: 15px;
+      padding: 29px 32px;
+      background: #e8f4f0;
+      color: #123f3a;
+      margin-top: 22px;
+    }
+    .hero svg.art {
+      position: absolute;
+      right: 0;
+      bottom: 0;
+      width: 65%;
+      height: 100%;
+      z-index: -1;
+    }
+    .hero h1 {
+      margin: 13px 0 4px;
+    }
+    .hero p {
+      font-size: 13px;
+    }
+    .hero button {
+      margin-top: 23px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    .card {
+      border: 1px solid var(--line);
+      padding: 0;
+      overflow: hidden;
+      display: block;
+      text-align: left;
+      border-radius: 12px;
+    }
+    .card:hover {
+      border-color: #76aa9f;
+    }
+    .card > div:last-child {
+      padding: 13px 16px;
+    }
+    .cover {
+      height: 123px;
+      background: #e7eeec;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      color: #223549;
+    }
+    .mini {
+      height: 148px;
+      transform: translateY(28px) rotate(-6deg);
+      padding: 14px;
+      width: 136px;
+      background: white;
+      box-shadow: 0 2px 12px #15302c26;
+      font: bold 10px Georgia;
+      white-space: normal;
+    }
+    .lines {
+      height: 32px;
+      margin-top: 6px;
+      background: repeating-linear-gradient(#a6b4b7 0 1px, transparent 1px 4px);
+    }
+    .cover.code {
+      background: #263441;
+      color: #95e1ce;
+      font:
+        11px/1.75 Menlo,
+        monospace;
+      white-space: pre;
+      text-align: left;
+    }
+    .cover.chart {
+      background: #edf1fa;
+    }
+    .row {
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      display: flex;
+      width: 100%;
+      text-align: left;
+      padding: 13px 5px;
+      gap: 13px;
+    }
+    .tile {
+      background: var(--bg);
+      color: var(--green);
+      padding: 9px;
+      border-radius: 9px;
+    }
+    .row small {
+      min-width: 70px;
+      text-align: right;
+    }
+    .tag {
+      font-size: 11px;
+      color: var(--green);
+      background: var(--light);
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+    .filters {
+      display: flex;
+      gap: 5px;
+      font-size: 13px;
+      overflow: auto;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--line);
+    }
+    .work {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+    }
+    .tree,
+    .panel {
+      width: 176px;
+      flex: none;
+      border-right: 1px solid var(--line);
+      overflow: auto;
+      padding: 15px 10px;
+      font-size: 13px;
+    }
+    .tree button {
+      padding: 7px;
+      font-size: 12px;
+    }
+    .tree .indent {
+      margin: 0 0 0 10px;
+      padding-left: 3px;
+    }
+    .panel {
+      width: 304px;
+      border: 0;
+      border-left: 1px solid var(--line);
+      background: var(--white);
+      padding: 18px;
+    }
+    .panel .title {
+      margin: 0 0 18px;
+    }
+    .editor {
+      flex: 1;
+      min-width: 0;
+      overflow: auto;
+      border-right: 1px solid var(--line);
+    }
+    .source {
+      padding: 20px 14px 50px 4px;
+      font:
+        13px/1.8 Menlo,
+        monospace;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      overflow: auto;
+      flex: 1;
+    }
+    .line {
+      display: flex;
+    }
+    .line:before {
+      content: attr(data-n);
+      min-width: 39px;
+      margin-right: 12px;
+      font-size: 11px;
+      text-align: right;
+      color: #829099;
+      user-select: none;
+    }
+    .line code {
+      font: inherit;
+    }
+    .cmd {
+      color: #7051a1;
+    }
+    .comment {
+      color: var(--green);
+    }
+    .status {
+      border-top: 1px solid var(--line);
+      padding: 8px 15px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .preview {
+      flex: 1.06;
+      min-width: 0;
+    }
+    .sheet {
+      background: #e9eeef;
+      overflow: auto;
+      padding: 19px;
+      flex: 1;
+      container-type: inline-size;
+    }
+    .paper {
+      padding: 10% 10% 14%;
+      background: white;
+      color: #16272c;
+      box-shadow: 0 1px 4px #34475424;
+      font: 3.25cqw/1.5 Georgia;
+      min-height: 141cqw;
+    }
+    .paper p {
+      text-align: justify;
+      margin: 1em 0;
+    }
+    .paper h2 {
+      font: bold 4.3cqw Georgia;
+    }
+    .paper small {
+      font: italic 2.65cqw Georgia;
+      color: #344750;
+    }
+    .paper svg {
+      width: 100%;
+    }
+    .paper hr {
+      border: 0;
+      border-top: 1px solid #b9c6c7;
+      margin-bottom: 8%;
+    }
+    .ver {
+      display: block;
+      text-align: left;
+      width: 100%;
+      padding: 14px 12px;
+      white-space: normal;
+      margin: 4px 0;
+    }
+    .ver .i {
+      margin-right: 6px;
+    }
+    .diff {
+      max-width: 820px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 22px 5%;
+      overflow: auto;
+    }
+    .diff pre {
+      margin: 0;
+      padding: 10px 14px;
+      white-space: pre-wrap;
+      font:
+        13px/1.8 Menlo,
+        monospace;
+    }
+    .plus {
+      background: #e1f5ea;
+      color: #105e48;
+    }
+    .minus {
+      background: #fcece9;
+      color: #8b382c;
+    }
+    .block {
+      border: 1px solid var(--line);
+      margin: 14px 0;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .block b {
+      display: block;
+      padding: 11px;
+      font-size: 13px;
+    }
+    .bubble {
+      background: var(--bg);
+      padding: 13px;
+      border-radius: 12px;
+      margin-bottom: 18px;
+    }
+    .panel p {
+      line-height: 1.8;
+      margin: 10px 0;
+    }
+    dialog {
+      width: min(460px, 92vw);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--white);
+      color: inherit;
+      box-shadow: 0 16px 70px #15292a22;
+      padding: 22px;
+      max-height: 80dvh;
+    }
+    dialog::backdrop {
+      background: #10232f38;
+    }
+    dialog input {
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      padding: 10px;
+      width: 100%;
+      margin: 15px 0;
+    }
+    dialog p {
+      margin: 15px 0;
+    }
+    .notice {
+      position: fixed;
+      bottom: 32px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #193331;
+      color: white;
+      border-radius: 10px;
+      padding: 10px 18px;
+      box-shadow: 0 3px 20px #0002;
+      z-index: 9;
+    }
+    .notice:empty {
+      display: none;
+    }
+    @media (max-width: 1150px) {
+      .work:has(.panel) .preview {
+        display: none;
+      }
+      .tree {
+        width: 152px;
+      }
+      .bar {
+        padding: 0 8px;
+      }
+    }
+    @media (max-width: 990px) {
+      aside {
+        display: none;
+      }
+      aside.peek {
+        display: flex;
+        position: fixed;
+        inset: 0 auto 0 0;
+        z-index: 5;
+        box-shadow: 2px 0 20px #0002;
+      }
+      header {
+        padding: 0 6px;
+      }
+      .tree {
+        position: absolute;
+        background: var(--white);
+        inset: 0 auto 0 0;
+        z-index: 3;
+      }
+      .key {
+        font-size: 0;
+        gap: 0;
+      }
+      .row small {
+        min-width: auto;
+      }
+    }
+    @media (max-width: 730px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      .preview {
+        display: none;
+      }
+      .pdf .preview {
+        display: flex;
+      }
+      .pdf .editor {
+        display: none;
+      }
+      .panel {
+        position: absolute;
+        inset: 0 0 0 auto;
+        z-index: 4;
+        box-shadow: -6px 0 24px #0001;
+      }
+      .hero {
+        padding: 22px;
+      }
+      .hero svg.art {
+        opacity: 0.4;
+      }
+      .row {
+        white-space: normal;
+      }
+      .row small {
+        display: none;
+      }
+      .diff {
+        padding: 12px;
+      }
+      .title {
+        flex-wrap: wrap;
+      }
+      .wide {
+        display: none;
+      }
+    }
+    @media (min-width: 731px) {
+      .narrow {
+        display: none;
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      body {
+        --white: #1d2427;
+        --bg: #161d21;
+        --muted: #b4c1c6;
+        --line: #39464a;
+        --green: #88d5bf;
+        --light: #254640;
+        color: #e4edeb;
+      }
+      .sheet {
+        background: #303a40;
+      }
+      .cmd {
+        color: #ceb1ff;
+      }
+      .hero {
+        background: #cfe9df;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      button {
+        transition: none;
+      }
+    }
+  </style>
+  <div id="app"></div>
+  <dialog></dialog>
+  <div class="notice" role="status"></div>
+  <style>
+    .tree .flex button,
+    aside .flex button:first-child {
+      width: auto;
+    }
+    .tree .flex {
+      padding-left: 6px;
+      margin-bottom: 6px;
+    }
+    .paper small:first-child {
+      display: flex;
+      justify-content: space-between;
+    }
+    .panel .title {
+      margin-top: 12px;
+    }
+    .panel .title:first-child {
+      margin-top: 0;
+    }
+    .code {
+      white-space: pre-wrap;
+    }
+    @media (max-width: 730px) {
+      .work:has(.diff) {
+        flex-direction: column;
+      }
+      .work:has(.diff) .panel:not(.assistant) {
+        position: static;
+        width: 100%;
+        border-top: 1px solid var(--line);
+        height: 40%;
+        box-shadow: none;
+      }
+      .diff {
+        flex: 1;
+      }
+      .bar button,
+      header button {
+        padding: 7px;
+      }
+      .work:has(.panel:not(:last-child)) {
+        overflow: hidden;
+      }
+    }
+    @media (min-width: 731px) and (max-width: 1150px) {
+      .work:has(.panel) .editor [data-a="compile"] {
+        display: flex;
+      }
+    }
+  </style>
+  <style>
+    @media (max-width: 730px) {
+      header .tabs button:not(.on) {
+        display: none;
+      }
+      header .tabs:has(button.on) button.on {
+        display: flex;
+      }
+      header .tabs:not(:has(.on)) button:first-child {
+        display: flex;
+      }
+      .sheet .paper {
+        min-height: 120cqw;
+      }
+    }
+    .assistant .context {
+      font-size: 12px;
+      color: var(--muted);
+      margin: -10px 0 20px;
+      overflow-wrap: anywhere;
+    }
+    .assistant > * {
+      flex: none;
+    }
+    .assistant {
+      width: clamp(310px, 24vw, 390px);
+      max-width: 96vw;
+    }
+    @media (min-width: 991px) {
+      .work:has(.assistant) .tree {
+        display: none;
+      }
+      .work:has(.assistant) [data-a="tree"] {
+        display: none;
+      }
+    }
+    .work:has(.assistant) .page {
+      min-width: 0;
+    }
+    @media (max-width: 1279px) {
+      .work:has(.panel:not(.assistant)) .assistant {
+        position: absolute;
+        inset: 0 0 0 auto;
+        z-index: 4;
+        box-shadow: -6px 0 20px #172a3414;
+      }
+      .work:has(.assistant) .grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+      }
+      .work:has(.assistant) .row {
+        white-space: normal;
+      }
+      .work:has(.assistant) .row small:first-of-type {
+        display: none;
+      }
+    }
+    @media (max-width: 830px) {
+      .work .assistant {
+        position: absolute;
+        inset: 0 0 0 auto;
+        z-index: 4;
+        box-shadow: -6px 0 20px #172a3414;
+      }
+    }
+    @media (max-width: 730px) {
+      .work.pdf:has(.assistant) .preview {
+        display: flex;
+      }
+    }
+    .assistant {
+      display: flex;
+      flex-direction: column;
+    }
+    .panel .draft {
+      border: 1px solid var(--line);
+      padding: 10px;
+      border-radius: 12px;
+      margin-top: auto;
+    }
+    .draft textarea {
+      width: 100%;
+      resize: none;
+    }
+    .draft .flex {
+      font-size: 12px;
+    }
+    .draft select {
+      border: 0;
+      background: var(--white);
+      color: inherit;
+    }
+  </style>
+  <style>
+    @media (max-width: 990px) {
+      aside.col:not(.peek) {
+        display: none;
+      }
+      aside.peek {
+        height: 100dvh;
+      }
+    }
+    @media (max-width: 730px) {
+      header [data-a="agent"] {
+        font-size: 0;
+        gap: 0;
+      }
+      .panel .title button {
+        flex: none;
+      }
+    }
+  </style>
+  <!-- ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The MIT License (MIT) (for portions derived from Feather)
+
+Copyright (c) 2013-2026 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+ --><svg width="0" height="0" style="position: absolute">
+    <defs>
+      <symbol
+        id="FileText"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-file-text-icon lucide-file-text"
+        aria-hidden="true"
+      >
+        <path
+          d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"
+        ></path>
+        <path d="M14 2v5a1 1 0 0 0 1 1h5"></path>
+        <path d="M10 9H8"></path>
+        <path d="M16 13H8"></path>
+        <path d="M16 17H8"></path>
+      </symbol>
+      <symbol
+        id="ChartSpline"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-chart-spline-icon lucide-chart-spline"
+        aria-hidden="true"
+      >
+        <path d="M3 3v16a2 2 0 0 0 2 2h16"></path>
+        <path d="M7 16c.5-2 1.5-7 4-7 2 0 2 3 4 3 2.5 0 4.5-5 5-7"></path>
+      </symbol>
+      <symbol
+        id="Table2"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-table2-icon lucide-table-2"
+        aria-hidden="true"
+      >
+        <path
+          d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"
+        ></path>
+      </symbol>
+      <symbol
+        id="BookOpen"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-book-open-icon lucide-book-open"
+        aria-hidden="true"
+      >
+        <path d="M12 7v14"></path>
+        <path
+          d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"
+        ></path>
+      </symbol>
+      <symbol
+        id="CodeXml"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-code-xml-icon lucide-code-xml"
+        aria-hidden="true"
+      >
+        <path d="m18 16 4-4-4-4"></path>
+        <path d="m6 8-4 4 4 4"></path>
+        <path d="m14.5 4-5 16"></path>
+      </symbol>
+      <symbol
+        id="House"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-house-icon lucide-house"
+        aria-hidden="true"
+      >
+        <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"></path>
+        <path
+          d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+        ></path>
+      </symbol>
+      <symbol
+        id="Bot"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-bot-icon lucide-bot"
+        aria-hidden="true"
+      >
+        <path d="M12 8V4H8"></path>
+        <rect width="16" height="12" x="4" y="8" rx="2"></rect>
+        <path d="M2 14h2"></path>
+        <path d="M20 14h2"></path>
+        <path d="M15 13v2"></path>
+        <path d="M9 13v2"></path>
+      </symbol>
+      <symbol
+        id="Library"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-library-icon lucide-library"
+        aria-hidden="true"
+      >
+        <path d="m16 6 4 14"></path>
+        <path d="M12 6v14"></path>
+        <path d="M8 8v12"></path>
+        <path d="M4 4v16"></path>
+      </symbol>
+      <symbol
+        id="ChevronDown"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-chevron-down-icon lucide-chevron-down"
+        aria-hidden="true"
+      >
+        <path d="m6 9 6 6 6-6"></path>
+      </symbol>
+      <symbol
+        id="ChevronRight"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-chevron-right-icon lucide-chevron-right"
+        aria-hidden="true"
+      >
+        <path d="m9 18 6-6-6-6"></path>
+      </symbol>
+      <symbol
+        id="Folder"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-folder-icon lucide-folder"
+        aria-hidden="true"
+      >
+        <path
+          d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"
+        ></path>
+      </symbol>
+      <symbol
+        id="ArrowRight"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-arrow-right-icon lucide-arrow-right"
+        aria-hidden="true"
+      >
+        <path d="M5 12h14"></path>
+        <path d="m12 5 7 7-7 7"></path>
+      </symbol>
+      <symbol
+        id="History"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-history-icon lucide-history"
+        aria-hidden="true"
+      >
+        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+        <path d="M3 3v5h5"></path>
+        <path d="M12 7v5l4 2"></path>
+      </symbol>
+      <symbol
+        id="FolderOpen"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-folder-open-icon lucide-folder-open"
+        aria-hidden="true"
+      >
+        <path
+          d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"
+        ></path>
+      </symbol>
+      <symbol
+        id="Plus"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-plus-icon lucide-plus"
+        aria-hidden="true"
+      >
+        <path d="M5 12h14"></path>
+        <path d="M12 5v14"></path>
+      </symbol>
+      <symbol
+        id="X"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-x-icon lucide-x"
+        aria-hidden="true"
+      >
+        <path d="M18 6 6 18"></path>
+        <path d="m6 6 12 12"></path>
+      </symbol>
+      <symbol
+        id="PanelLeft"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-panel-left-icon lucide-panel-left"
+        aria-hidden="true"
+      >
+        <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+        <path d="M9 3v18"></path>
+      </symbol>
+      <symbol
+        id="Play"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-play-icon lucide-play"
+        aria-hidden="true"
+      >
+        <path
+          d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"
+        ></path>
+      </symbol>
+      <symbol
+        id="Ellipsis"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-ellipsis-icon lucide-ellipsis"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="1"></circle>
+        <circle cx="19" cy="12" r="1"></circle>
+        <circle cx="5" cy="12" r="1"></circle>
+      </symbol>
+      <symbol
+        id="Check"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-check-icon lucide-check"
+        aria-hidden="true"
+      >
+        <path d="M20 6 9 17l-5-5"></path>
+      </symbol>
+      <symbol
+        id="ArrowLeft"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-arrow-left-icon lucide-arrow-left"
+        aria-hidden="true"
+      >
+        <path d="m12 19-7-7 7-7"></path>
+        <path d="M19 12H5"></path>
+      </symbol>
+      <symbol
+        id="RotateCcw"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-rotate-ccw-icon lucide-rotate-ccw"
+        aria-hidden="true"
+      >
+        <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+        <path d="M3 3v5h5"></path>
+      </symbol>
+      <symbol
+        id="BookmarkPlus"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-bookmark-plus-icon lucide-bookmark-plus"
+        aria-hidden="true"
+      >
+        <path d="M12 7v6"></path>
+        <path d="M15 10H9"></path>
+        <path
+          d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"
+        ></path>
+      </symbol>
+      <symbol
+        id="Bookmark"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-bookmark-icon lucide-bookmark"
+        aria-hidden="true"
+      >
+        <path
+          d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"
+        ></path>
+      </symbol>
+      <symbol
+        id="Undo2"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-undo2-icon lucide-undo-2"
+        aria-hidden="true"
+      >
+        <path d="M9 14 4 9l5-5"></path>
+        <path
+          d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"
+        ></path>
+      </symbol>
+      <symbol
+        id="ArrowUpRight"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-arrow-up-right-icon lucide-arrow-up-right"
+        aria-hidden="true"
+      >
+        <path d="M7 7h10v10"></path>
+        <path d="M7 17 17 7"></path>
+      </symbol>
+      <symbol
+        id="Search"
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        class="lucide lucide-search-icon lucide-search"
+        aria-hidden="true"
+      >
+        <path d="m21 21-4.34-4.34"></path>
+        <circle cx="11" cy="11" r="8"></circle>
+      </symbol>
+    </defs>
+  </svg>
+  <script>
+    const $ = (s) => document.querySelector(s),
+      dlg = $("dialog"),
+      app = $("#app");
+    const icon = (n) =>
+      n
+        ? '<svg class="i" aria-hidden="true"><use href="#' + n + '"/></svg>'
+        : "";
+    const btn = (a, n, t = "", c = "", tip = "") =>
+      '<button data-a="' +
+      a +
+      '" class="' +
+      c +
+      '" ' +
+      (tip ? 'title="' + tip + '" aria-label="' + tip + '"' : "") +
+      ">" +
+      icon(n) +
+      t +
+      "</button>";
+    const esc = (s) =>
+      s
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    const each = (n, fn) => Array.from({ length: n }, (_, i) => fn(i)).join("");
+    const waves =
+      '<svg class="art" viewBox="0 0 620 230" preserveAspectRatio="none">' +
+      each(
+        41,
+        (i) =>
+          '<path d="M0 ' +
+          (235 + i * 3) +
+          " C165 " +
+          (202 - i * 2) +
+          " 178 " +
+          (56 + i * 3) +
+          " 300 " +
+          (94 + i * 3) +
+          " S480 " +
+          (211 - i * 6) +
+          " 650 " +
+          (5 + i * 5) +
+          '" stroke="#318d7d" stroke-opacity=".46" stroke-width="1.1" fill="none"/>',
+      ) +
+      "</svg>";
+    function plot() {
+      return (
+        '<svg viewBox="0 0 340 155" role="img" aria-label="预警信号随时间变化"><rect x="239" y="17" width="82" height="112" fill="#f3dac4" opacity=".55"/>' +
+        each(
+          5,
+          (i) =>
+            '<path d="M26 ' +
+            (18 + i * 28) +
+            'h295" stroke="#bccbd1" stroke-width=".6"/><text x="3" y="' +
+            (21 + i * 28) +
+            '" font-size="9" fill="#53676f">' +
+            (1 - i * 0.25) +
+            "</text>",
+        ) +
+        each(
+          2,
+          (k) =>
+            '<polyline fill="none" stroke="' +
+            ["#6683ba", "#057869"][k] +
+            '" stroke-width="1.8" points="' +
+            each(
+              126,
+              (i) =>
+                26 +
+                i * 2.36 +
+                "," +
+                (117 -
+                  i * (0.32 + k * 0.19) -
+                  Math.sin(i * 0.28 + k) * 7 -
+                  Math.sin(i * 17 + k) * 5 -
+                  (i > 78 ? (i - 78) * (0.57 + k * 0.23) : 0)) +
+                " ",
+            ) +
+            '"/>',
+        ) +
+        '<path d="M239 17v113" stroke="#c16f37" stroke-dasharray="4 3"/><text x="250" y="30" font-size="9" fill="#9a5121">Warning</text><text x="155" y="147" font-size="10" fill="#53676f">Time (d)</text></svg>'
+      );
+    }
+    let view = "home",
+      panel = "",
+      paper = 0,
+      file = 1,
+      tree = innerWidth > 990,
+      filter = "全部",
+      picked = 0,
+      idx = 1,
+      peek = false,
+      hide = false,
+      pdf = false,
+      expanded = true;
+    const files = [
+        "main.tex",
+        "intro.tex",
+        "method.tex",
+        "results.tex",
+        "refs.bib",
+      ],
+      titles = ["小论文", "毕业论文"],
+      versions = () => [
+        {
+          title: "明确引言的研究目标",
+          time: "今天 16:32 · Agent",
+          text: "We investigate how early warning signals can be used to anticipate critical transitions.",
+        },
+        {
+          title: "重构早期预警叙事",
+          time: "昨天 18:10 · Agent",
+          text: "We investigate early warning signals before critical transitions.",
+        },
+        {
+          title: "导师确认版",
+          time: "12 月 25 日 · 里程碑",
+          text: "We compare the predictive performance of three statistical models.",
+          star: true,
+        },
+      ];
+    const lastFile = [1, 1];
+    const historyByPaper = [versions(), versions()],
+      hist = () => historyByPaper[paper];
+    const resources = [
+      ["FileText", "小论文", "文稿", "10 分钟前", "paper"],
+      ["ChartSpline", "预警信号对比图", "图片", "昨天", "figure"],
+      ["Table2", "监测数据.csv", "数据", "周二", "csv"],
+      ["BookOpen", "Critical transitions in nature.pdf", "文献", "周一", "ref"],
+      ["CodeXml", "预警模型", "程序", "12 月 23 日", "model"],
+      ["FileText", "毕业论文", "文稿", "12 月 18 日", "thesis"],
+    ];
+    const nav = (a, n, t) =>
+      btn(
+        a,
+        n,
+        t,
+        view === a || (view === "edit" && a === ["paper", "thesis"][paper])
+          ? "on"
+          : "",
+      );
+    const close = btn("close", "X", "", "push", "关闭");
+    function sidebar() {
+      return (
+        '<aside class="col ' +
+        (peek ? "peek" : "") +
+        '" ' +
+        (hide && innerWidth > 990 ? 'style="display:none"' : "") +
+        '><div class="brand flex"><div class="mark"><b></b><b></b><b></b><b></b></div>SciBento</div>' +
+        nav("home", "House", "工作台") +
+        nav("lib", "Library", "资源库") +
+        '<div class="group">项目</div><div class="flex" style="gap:0">' +
+        btn(
+          "expand",
+          expanded ? "ChevronDown" : "ChevronRight",
+          "",
+          "",
+          "展开或收起项目",
+        ) +
+        nav("project", "Folder", "早期预警研究") +
+        "</div>" +
+        (expanded
+          ? '<div class="indent">' +
+            nav("paper", "FileText", "小论文") +
+            nav("thesis", "FileText", "毕业论文") +
+            btn("model", "CodeXml", "预警模型") +
+            "</div>"
+          : "") +
+        '<div class="foot"><span class="avatar">林</span><span>林知远</span><small class="push">交互原型</small></div></aside>'
+      );
+    }
+    const art = (i) =>
+      [
+        '<div class="cover"><div class="mini">Early warning signals in complex systems<div class="lines"></div>' +
+          plot() +
+          "</div></div>",
+        '<div class="cover chart">' + plot() + "</div>",
+        '<div class="cover code">def rolling_score(x, window):\n    z = normalize(x)\n    return z.rolling(window)\n\nscore = rolling_score(x, 30)</div>',
+      ][i];
+    function cards(home = false) {
+      return (
+        '<div class="grid">' +
+        (home ? [5, 1, 4] : [0, 1, 4])
+          .map((k, i) => {
+            const [n, t, type, time, a] = resources[k];
+            return btn(
+              a,
+              "",
+              (k === 5
+                ? art(i).replace(
+                    "Early warning signals in complex systems",
+                    "Resilience and critical transitions",
+                  )
+                : art(i)) +
+                "<div><b>" +
+                t +
+                '</b><span class="sub">' +
+                type +
+                " · " +
+                time +
+                "</span></div>",
+              "card",
+            );
+          })
+          .join("") +
+        "</div>"
+      );
+    }
+    function row(r) {
+      let [n, t, type, time, a] = r;
+      return btn(
+        a === "paper" || a === "thesis" ? "info" + resources.indexOf(r) : a,
+        "",
+        '<span class="tile">' +
+          icon(n) +
+          '</span><span class="fill">' +
+          t +
+          "</span>" +
+          (a === "figure" ? '<span class="tag">V3</span>' : "") +
+          "<small>" +
+          type +
+          "</small><small>" +
+          time +
+          "</small>",
+        "row",
+      );
+    }
+    function listing() {
+      return (
+        '<div class="filters">' +
+        ["全部", "文稿", "文献", "数据", "图片", "程序", "Agent 生成"]
+          .map((x) => btn("filter" + x, "", x, filter === x ? "on" : ""))
+          .join("") +
+        "</div>" +
+        resources
+          .filter(
+            (r) =>
+              filter === "全部" ||
+              filter === r[2] ||
+              (filter === "Agent 生成" && r[4] === "figure"),
+          )
+          .map(row)
+          .join("")
+      );
+    }
+    function page() {
+      return (
+        '<main class="page"><div class="center">' +
+        (view === "home"
+          ? '<h1>工作台</h1><div class="hero">' +
+            waves +
+            '<div class="flex">' +
+            icon("Folder") +
+            "早期预警研究</div><h1>小论文</h1><p>引言　·　intro.tex　·　10 分钟前</p>" +
+            btn("paper", "", "继续写作　" + icon("ArrowRight"), "primary") +
+            '</div><h2 class="title">最近打开</h2>' +
+            cards(true) +
+            '<div class="title"><h2>最近动态</h2></div>' +
+            btn(
+              "history",
+              "History",
+              'Agent 修改了小论文的引言 <small class="push">10 分钟前</small>',
+              "row",
+            ) +
+            btn(
+              "figure",
+              "ChartSpline",
+              '更新了预警信号对比图 <small class="push">昨天</small>',
+              "row",
+            )
+          : view === "project"
+            ? '<div class="flex"><h1>早期预警研究</h1>' +
+              btn("files", "FolderOpen", "", "push", "浏览项目文件") +
+              btn("add", "Plus", "新建", "primary") +
+              '</div><h2 class="title">继续工作</h2>' +
+              cards() +
+              '<div class="title"><h2>项目资源</h2>' +
+              btn("lib", "", "查看全部 " + icon("ChevronRight"), "push") +
+              "</div>" +
+              listing()
+            : '<h1>资源库</h1><div class="title">' +
+              icon("Folder") +
+              "早期预警研究</div>" +
+              listing()) +
+        "</div></main>"
+      );
+    }
+    function source() {
+      const entry = paper ? "thesis.tex" : "main.tex";
+      let lines = [
+        [
+          "\\documentclass{article}",
+          "\\begin{document}",
+          "\\input{sections/intro}",
+          "\\input{sections/method}",
+          "\\input{sections/results}",
+          "\\bibliography{refs}",
+          "\\end{document}",
+        ],
+        [
+          "% " + titles[paper] + " · 引言",
+          "\\section{Introduction}",
+          "",
+          "Critical transitions can arise abruptly in complex systems. Identifying their precursors is essential for timely intervention.",
+          "",
+          hist()[0].text,
+          "",
+          "\\subsection{Signal detection}",
+          "",
+          "We use a rolling window to estimate variance and lag-one autocorrelation. Figure~\\ref{fig:signal} illustrates the temporal evolution of both indicators.",
+          "",
+          "\\begin{figure}[ht]",
+          "  \\centering",
+          "  \\includegraphics{signal.pdf}",
+          "  \\caption{Early warning signals.}",
+          "  \\label{fig:signal}",
+          "\\end{figure}",
+        ],
+        ["\\section{Methods}", "", "We use a 30-day rolling window."],
+        [
+          "\\section{Results}",
+          "",
+          "The indicators rise before the transition.",
+        ],
+        [
+          "% References",
+          "@article{signal,",
+          "  title={Critical transitions in nature}",
+          "}",
+        ],
+      ][file];
+      return (
+        '<section class="editor col"><div class="bar">' +
+        btn("tree", "PanelLeft", "", "", "论文文件") +
+        '<b class="fill">' +
+        (file ? files[file] : entry) +
+        "</b>" +
+        btn("pdf", "BookOpen", "", "narrow", "预览") +
+        btn("compile", "Play", "", "narrow", "编译") +
+        btn("history", "History", "", "", "版本历史") +
+        btn("more", "Ellipsis", "", "", "更多操作") +
+        '</div><div class="source">' +
+        lines
+          .map(
+            (l, i) =>
+              '<div data-n="' +
+              (i + 1) +
+              '" class="line"><code class="' +
+              (l.startsWith("%")
+                ? "comment"
+                : l.trim().startsWith("\\")
+                  ? "cmd"
+                  : "") +
+              '">' +
+              (esc(l) || " ") +
+              "</code></div>",
+          )
+          .join("") +
+        '</div><div class="status flex">' +
+        icon("Check") +
+        '已保存<span class="push">主文件　' +
+        entry +
+        '</span></div></section><section class="preview col"><div class="bar">' +
+        btn("pdf", "CodeXml", "", "narrow", "返回源码") +
+        btn("compile", "Play", "编译", "primary") +
+        '<small class="push">3 / 12　 ·　 适合宽度</small></div><div class="sheet"><article class="paper"><small>EARLY WARNING SIGNALS<span>3</span></small><hr><h2>1　Introduction</h2><p>' +
+        linesForPaper() +
+        "</p><p>" +
+        hist()[0].text +
+        "</p><h2>1.1　Signal detection</h2><p>We use a rolling window to estimate variance and lag-one autocorrelation. Figure 1 illustrates the temporal evolution of both indicators.</p>" +
+        plot() +
+        "<small>Figure 1. Early warning signals. The shaded interval denotes the warning period.</small></article></div></section>"
+      );
+    }
+    function linesForPaper() {
+      return "Critical transitions can arise abruptly in complex systems. Identifying their precursors is essential for timely intervention.";
+    }
+    function diff() {
+      const v = hist()[idx];
+      return (
+        '<div class="diff"><div class="flex">' +
+        btn("close", "ArrowLeft", "", "", "返回编辑") +
+        '<h2>版本对比</h2></div><div class="title"><b>' +
+        v.title +
+        "</b>" +
+        icon("ArrowRight") +
+        " 当前版本</div>" +
+        (v.text === hist()[0].text
+          ? "<p>引言内容相同</p>"
+          : '<div class="block"><b>sections/intro.tex</b><pre>  ' +
+            linesForPaper() +
+            '</pre><pre class="minus">− ' +
+            v.text +
+            '</pre><pre class="plus">+ ' +
+            hist()[0].text +
+            "</pre></div>") +
+        btn("restore", "RotateCcw", "恢复此版本", "primary") +
+        "</div>"
+      );
+    }
+    function side() {
+      let r = resources[picked];
+      let body =
+        panel === "history"
+          ? btn("save", "BookmarkPlus", "保存里程碑", "on") +
+            '<div class="title"><small>当前版本</small></div>' +
+            btn(
+              "close",
+              "FileText",
+              hist()[0].title +
+                '<span class="sub">' +
+                hist()[0].time +
+                "</span>",
+              "ver",
+            ) +
+            '<div class="title"><small>历史版本</small></div>' +
+            hist()
+              .slice(1)
+              .map((v, i) =>
+                btn(
+                  "v" + (i + 1),
+                  v.star ? "Bookmark" : "History",
+                  v.title + '<span class="sub">' + v.time + "</span>",
+                  "ver " + (idx === i + 1 ? "on" : ""),
+                ),
+              )
+              .join("")
+          : panel === "files"
+            ? "<small>早期预警研究 / 小论文</small>" +
+              files
+                .map((f, i) =>
+                  btn(
+                    "f" + i,
+                    "FileText",
+                    i > 0 && i < 4 ? "sections/" + f : f,
+                    "row",
+                  ),
+                )
+                .join("") +
+              btn("figure", "ChartSpline", "signal.pdf", "row") +
+              btn("thesis", "Folder", "../ 毕业论文", "row")
+            : art(picked === 4 ? 2 : picked === 1 ? 1 : 0) +
+              '<h2 class="title">' +
+              r[1] +
+              "</h2><small>" +
+              r[2] +
+              " · " +
+              r[3] +
+              "</small><p>" +
+              [
+                "主文件　main.tex",
+                "V3　·　Agent 生成",
+                "监测数据　·　365 行",
+                "PDF　·　16 页",
+                "程序目录　·　128 个文件",
+                "主文件　thesis.tex",
+              ][picked] +
+              "</p>" +
+              (picked === 1
+                ? '<h2 class="title">关联材料</h2>' +
+                  btn("csv", "Table2", "监测数据.csv", "row") +
+                  btn("model", "CodeXml", "plot_signal.py", "row") +
+                  btn("paper", "FileText", "用于小论文 · 图 1", "row")
+                : picked === 0 || picked === 5
+                  ? btn(r[4], "ArrowUpRight", "打开论文", "primary")
+                  : btn("figure", "ChartSpline", "关联图表", "row"));
+      return (
+        '<section class="panel"><div class="title"><h2>' +
+        {
+          history: "版本历史",
+          agent: "Agent",
+          files: "项目文件",
+          detail: "资源详情",
+        }[panel] +
+        "</h2>" +
+        close +
+        "</div>" +
+        body +
+        "</section>"
+      );
+    }
+    let agentOpen = false;
+    const pageChats = new Map();
+    function owner() {
+      return view === "edit" ? "paper" + paper : view;
+    }
+    function openAgent(value) {
+      agentOpen = value;
+      if (value) pageChats.get(owner()).open = true;
+      else if (pageChats.has(owner())) pageChats.get(owner()).open = false;
+    }
+    function makeAgent(key) {
+      const agent = document.createElement("section");
+      agent.id = "assistant";
+      agent.className = "panel assistant";
+      agent.setAttribute("aria-label", "Agent 对话");
+      agent.innerHTML =
+        '<div class="title"><h2>Agent</h2>' +
+        btn("agent", "X", "", "push", "收起 Agent") +
+        '</div><div class="context"></div>' +
+        (key === "paper0"
+          ? '<div class="bubble">把引言的重点改为早期预警。</div><small>执行记录 · 4 项　　8 秒</small><p>已在引言中明确研究目标，并补充预警信号的应用背景。</p><div class="block"><b>sections/intro.tex</b>' +
+            btn("agentDiff", "History", "查看差异") +
+            btn("agentUndo", "Undo2", "撤销") +
+            "</div><small>示例会话 · " +
+            titles[0] +
+            "</small>"
+          : "") +
+        '<div class="draft"><textarea aria-label="示例消息" placeholder="继续修改…" rows="3"></textarea><div class="flex">' +
+        btn("search", "Plus", "", "", "提及文件") +
+        '<select aria-label="审批模式"><option>帮我批准</option><option>请求批准</option><option>完全访问</option></select>' +
+        btn("mock", "ArrowRight", "", "primary push", "模拟发送") +
+        "</div></div>";
+
+      return { node: agent, open: false };
+    }
+    let agent;
+    function bindAgent() {
+      const key = owner();
+      if (!pageChats.has(key)) pageChats.set(key, makeAgent(key));
+      agent = pageChats.get(key).node;
+      agentOpen = pageChats.get(key).open;
+    }
+    function syncAgent() {
+      const toggle = $("header [data-a=agent]");
+      toggle.classList.toggle("on", agentOpen);
+      toggle.setAttribute("aria-expanded", String(agentOpen));
+      toggle.setAttribute("aria-controls", "assistant");
+      const here =
+        panel === "history"
+          ? titles[paper] + " · 版本对比"
+          : panel === "files"
+            ? "项目文件"
+            : panel === "detail"
+              ? resources[picked][1]
+              : view === "edit"
+                ? titles[paper] +
+                  " · " +
+                  (!file && paper ? "thesis.tex" : files[file])
+                : { home: "工作台", project: "早期预警研究", lib: "资源库" }[
+                    view
+                  ];
+      agent.querySelector(".context").textContent = here;
+      if (agentOpen) $(".work").append(agent);
+      else agent.remove();
+    }
+    function render() {
+      bindAgent();
+      const scroll = agent.scrollTop;
+      let edit = view === "edit";
+      app.innerHTML =
+        sidebar() +
+        '<div class="fill col"><header>' +
+        btn("rail", "PanelLeft", "", "", "项目侧栏") +
+        '<div class="tabs fill">' +
+        nav("home", "House", "工作台") +
+        nav("project", "Folder", "早期预警研究") +
+        (edit
+          ? nav(paper ? "thesis" : "paper", "FileText", titles[paper])
+          : "") +
+        "</div>" +
+        btn("search", "Search", "搜索　⌘ K", "key", "搜索") +
+        btn("agent", "Bot", "Agent", agentOpen ? "on" : "", "Agent · ⌘ ⇧ A") +
+        '</header><div class="work ' +
+        (pdf ? "pdf" : "") +
+        '">' +
+        (edit
+          ? panel === "history"
+            ? diff()
+            : (tree && !panel
+                ? '<div class="tree"><div class="flex"><b>文件</b>' +
+                  close +
+                  "</div>" +
+                  btn(
+                    "f0",
+                    "FileText",
+                    paper ? "thesis.tex" : "main.tex",
+                    file === 0 ? "on" : "",
+                  ) +
+                  '<div class="flex" style="padding:8px 0">' +
+                  icon("ChevronDown") +
+                  ' sections</div><div class="indent">' +
+                  files
+                    .slice(1, 4)
+                    .map((f, i) =>
+                      btn(
+                        "f" + (i + 1),
+                        "FileText",
+                        f,
+                        file === i + 1 ? "on" : "",
+                      ),
+                    )
+                    .join("") +
+                  "</div>" +
+                  btn("f4", "FileText", "refs.bib", file === 4 ? "on" : "") +
+                  "</div>"
+                : "") + source()
+          : page()) +
+        (panel ? side() : "") +
+        "</div></div>";
+      syncAgent();
+      agent.scrollTop = scroll;
+      $(".tabs .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    function modal(t, b) {
+      dlg.innerHTML =
+        '<div class="flex"><h2>' + t + "</h2>" + close + "</div>" + b;
+      dlg.showModal();
+      dlg.querySelector("input")?.focus();
+    }
+    let timer;
+    function toast(t) {
+      $(".notice").textContent = t;
+      clearTimeout(timer);
+      timer = setTimeout(() => ($(".notice").textContent = ""), 2600);
+    }
+    function act(a) {
+      if (dlg.open) {
+        dlg.close();
+        if (a === "close") return;
+      }
+      if (a !== "rail" && a !== "expand") peek = false;
+      if (a === "agent") {
+        openAgent(!agentOpen);
+        if ($("aside.peek")) render();
+        else syncAgent();
+        if (agentOpen)
+          agent.querySelector("textarea").focus({ preventScroll: true });
+        else $("header [data-a=agent]").focus({ preventScroll: true });
+        return;
+      }
+      if (a === "agentDiff" || a === "agentUndo") {
+        openAgent(false);
+        paper = 0;
+        file = lastFile[0];
+        return act(a === "agentDiff" ? "history" : "undo");
+      }
+      if (a === "rail") {
+        if (innerWidth > 990) hide = !hide;
+        else peek = !peek;
+      } else if (a === "expand") expanded = !expanded;
+      else if (a === "close") {
+        if (panel) panel = "";
+        else tree = false;
+      } else if (["home", "lib", "project"].includes(a)) {
+        view = a;
+        panel = "";
+        filter = "全部";
+      } else if (["paper", "thesis"].includes(a)) {
+        paper = +(a === "thesis");
+        file = lastFile[paper];
+        view = "edit";
+        panel = "";
+        pdf = false;
+      } else if (a === "files") {
+        panel = panel === a ? "" : a;
+        pdf = false;
+      } else if (a === "tree") {
+        tree = panel ? true : !tree;
+        panel = "";
+      } else if (a === "pdf") pdf = !pdf;
+      else if (/^f\d/.test(a)) {
+        if (panel === "files") paper = 0;
+        file = +a[1];
+        lastFile[paper] = file;
+        panel = "";
+        view = "edit";
+        pdf = false;
+        if (innerWidth <= 990) tree = false;
+      } else if (a.startsWith("filter")) {
+        filter = a.slice(6);
+        panel = "";
+      } else if (a === "history" || a === "undo") {
+        if (view !== "edit") paper = 0;
+        view = "edit";
+        panel = "history";
+        idx = 1;
+        pdf = false;
+        if (a === "undo") {
+          render();
+          return act("restore");
+        }
+      } else if (/^v\d/.test(a)) idx = +a.slice(1);
+      else if (a === "save")
+        return modal(
+          "保存里程碑",
+          '<input maxlength="32" placeholder="里程碑名称" aria-label="里程碑名称">' +
+            btn("saved", "Bookmark", "保存", "primary"),
+        );
+      else if (a === "saved" || a === "yes") {
+        let saving = a === "saved",
+          v = hist()[saving ? 0 : idx];
+        hist().unshift({
+          ...v,
+          title: saving
+            ? esc(dlg.querySelector("input").value.trim() || "新里程碑")
+            : "恢复 · " + v.title,
+          time: "刚刚 · " + (saving ? "里程碑" : "恢复"),
+          star: saving,
+        });
+        idx = 1;
+        panel = saving ? "history" : "";
+        toast(saving ? "已保存示例里程碑" : "已恢复示例版本，原版本仍保留");
+      } else if (a === "restore")
+        return modal(
+          "恢复「" + hist()[idx].title + "」？",
+          "<p>保留当前版本，恢复后生成新版本。仅作用于本页示例。</p>" +
+            btn("close", "", "取消") +
+            btn("yes", "RotateCcw", "确认恢复", "primary"),
+        );
+      else if (a === "more" || a === "add")
+        return modal(
+          a === "add" ? "新建" : "更多操作",
+          (a === "add"
+            ? ["论文工程", "程序入口"]
+            : ["同步到 PDF", "编译设置", "导出项目压缩包"]
+          )
+            .map((x) => btn("mock", "ArrowUpRight", x, "row"))
+            .join(""),
+        );
+      else if (a === "mock" || a === "compile")
+        return toast(
+          a === "compile"
+            ? "模拟编译完成 · " + (paper ? "thesis.tex" : "main.tex")
+            : "原型仅展示入口",
+        );
+      else if (a === "search") {
+        modal(
+          "搜索",
+          '<input aria-label="搜索项目和文件" placeholder="搜索项目和文件"><div id="hits"></div>',
+        );
+        const find = () =>
+          ($("#hits").innerHTML =
+            resources
+              .filter((r) =>
+                r[1]
+                  .toLowerCase()
+                  .includes(dlg.querySelector("input").value.toLowerCase()),
+              )
+              .map((r) => btn(r[4], r[0], r[1], "row"))
+              .join("") || "没有匹配项");
+        dlg.querySelector("input").oninput = find;
+        return find();
+      } else {
+        picked = a.startsWith("info")
+          ? +a.slice(4)
+          : resources.findIndex((r) => r[4] === a);
+        panel = "detail";
+      }
+      render();
+    }
+    document.onclick = (e) => {
+      const b = e.target.closest("button");
+      if (b) act(b.dataset.a);
+      else if (e.target === dlg) dlg.close();
+    };
+    document.onkeydown = (e) => {
+      if (
+        !dlg.open &&
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "a"
+      ) {
+        e.preventDefault();
+        act("agent");
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+        e.preventDefault();
+        act("search");
+      } else if (e.key === "Escape" && !dlg.open) {
+        if (peek) act("rail");
+        else if (agentOpen) act("agent");
+        else if (panel) act("close");
+      } else if (
+        e.key === "Enter" &&
+        dlg.open &&
+        dlg.querySelector("[data-a=saved]")
+      )
+        act("saved");
+    };
+    function route() {
+      paper = 0;
+      file = 1;
+      view = "home";
+      panel = "";
+
+      act(
+        {
+          project: "project",
+          editor: "paper",
+          history: "history",
+          agent: "paper",
+        }[location.hash.slice(1)] || "home",
+      );
+      if (location.hash === "#agent" && !agentOpen) act("agent");
+    }
+    onhashchange = route;
+    route();
+  </script>
+</html>

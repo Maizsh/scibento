@@ -1,4 +1,4 @@
-export type LatexTemplate = "zh_article" | "en_article" | "folder";
+export type LatexTemplate = "zh_article" | "en_article" | "thesis" | "folder";
 
 export interface LatexProjectSummary {
   id: string;

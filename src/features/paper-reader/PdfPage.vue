@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { TextLayer, type PDFDocumentProxy, type RenderTask } from "pdfjs-dist";
+import { TextLayer, type PDFDocumentProxy, type RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PaperAnnotation, PaperSelection } from "./types";
 
 const props = defineProps<{

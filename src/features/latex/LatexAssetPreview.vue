@@ -377,7 +377,7 @@ onBeforeUnmount(() => {
   height: 100%;
   min-width: 0;
   min-height: 0;
-  background: #181818;
+  background: var(--bg);
   container-type: inline-size;
 }
 
@@ -388,8 +388,8 @@ onBeforeUnmount(() => {
   flex: none;
   height: 38px;
   padding: 0 12px;
-  border-bottom: 1px solid #303030;
-  background: #202020;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--surface);
 }
 
 .asset-kind {
@@ -397,7 +397,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   flex: none;
-  color: #aebff3;
+  color: var(--focus);
   font-size: 11px;
   font-weight: 600;
 }
@@ -406,7 +406,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: #858585;
+  color: var(--text-subtle);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -414,7 +414,7 @@ onBeforeUnmount(() => {
 
 .asset-metrics {
   flex: none;
-  color: #777;
+  color: var(--text-subtle);
   font-size: 10px;
 }
 
@@ -424,8 +424,8 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex: none;
   padding: 9px 12px 10px;
-  border-bottom: 1px solid #303030;
-  background: #1c1d21;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--surface);
 }
 
 .insert-fields {
@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
 }
 
 .insert-fields label > span {
-  color: #858585;
+  color: var(--text-subtle);
   font-size: 9px;
   font-weight: 600;
 }
@@ -454,17 +454,17 @@ onBeforeUnmount(() => {
   height: 28px;
   min-width: 0;
   padding: 0 7px;
-  border: 1px solid #363943;
+  border: 1px solid var(--app-border-strong);
   border-radius: 6px;
   outline: 0;
-  background: #17181c;
-  color: #d9d9d9;
+  background: var(--bg);
+  color: var(--text);
   font-size: 11px;
 }
 
 .insert-fields input:focus,
 .insert-fields select:focus {
-  border-color: #586fb6;
+  border-color: var(--focus);
   box-shadow: 0 0 0 2px rgb(80 105 177 / 16%);
 }
 
@@ -484,24 +484,24 @@ onBeforeUnmount(() => {
   gap: 5px;
   height: 28px;
   padding: 0 9px;
-  border: 1px solid #3b3e48;
+  border: 1px solid var(--app-border-strong);
   border-radius: 6px;
-  background: #25272d;
-  color: #bcbcbc;
+  background: var(--surface-strong);
+  color: var(--text-muted);
   cursor: pointer;
   font-size: 10px;
   white-space: nowrap;
 }
 
 .insert-actions button:hover {
-  background: #30333b;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .insert-actions button.primary {
-  border-color: #526eb8;
-  background: #344b84;
-  color: #f4f6ff;
+  border-color: var(--focus);
+  background: var(--brand);
+  color: #fff;
 }
 
 .asset-state {
@@ -511,13 +511,13 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex: 1;
   padding: 24px;
-  color: #888;
+  color: var(--text-subtle);
   font-size: 12px;
   text-align: center;
 }
 
 .asset-state.error {
-  color: #e39a9a;
+  color: var(--latex-error);
 }
 
 .asset-state strong,
@@ -526,13 +526,13 @@ onBeforeUnmount(() => {
 }
 
 .asset-state strong {
-  color: #c8c8c8;
+  color: var(--text-muted);
   font-size: 13px;
 }
 
 .asset-state div span {
   margin-top: 5px;
-  color: #777;
+  color: var(--text-subtle);
   font-size: 11px;
 }
 
@@ -549,7 +549,7 @@ onBeforeUnmount(() => {
   display: block;
   max-width: 100%;
   max-height: 100%;
-  border: 1px solid #303030;
+  border: 1px solid var(--app-border);
   background: #fff;
   box-shadow: 0 10px 30px rgb(0 0 0 / 24%);
   object-fit: contain;
@@ -564,7 +564,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   padding: 18px 24px 40px;
   overflow: auto;
-  background: #141414;
+  background: var(--bg);
 }
 
 .asset-pdf-stage :deep(.asset-pdf-page) {
@@ -575,7 +575,7 @@ onBeforeUnmount(() => {
 }
 
 .asset-pdf-stage :deep(.asset-pdf-label) {
-  color: #737373;
+  color: var(--text-subtle);
   font-size: 10px;
 }
 

@@ -163,7 +163,7 @@ function forwardDragStart(node: LatexFileNode, event: DragEvent) {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #989898;
+  color: var(--text-subtle);
   cursor: pointer;
   font-size: 12px;
   text-align: left;
@@ -174,23 +174,23 @@ function forwardDragStart(node: LatexFileNode, event: DragEvent) {
 }
 
 .tree-row:hover {
-  background: #292929;
-  color: #d8d8d8;
+  background: var(--surface-strong);
+  color: var(--text);
 }
 
 .tree-row.selected {
-  background: #2c344a;
-  color: #eef2ff;
+  background: var(--tint);
+  color: var(--text);
 }
 
 .tree-row.drop-active {
   box-shadow: inset 0 0 0 1px #6d84ca;
-  background: #2a334d;
-  color: #f3f6ff;
+  background: var(--tint);
+  color: var(--text);
 }
 
 .tree-row.folder {
-  color: #b7b7b7;
+  color: var(--text-muted);
 }
 
 .tree-row[draggable="true"] {
@@ -202,7 +202,7 @@ function forwardDragStart(node: LatexFileNode, event: DragEvent) {
 }
 
 .tree-chevron {
-  color: #777;
+  color: var(--text-subtle);
   transition: transform 130ms ease;
 }
 
@@ -222,10 +222,10 @@ function forwardDragStart(node: LatexFileNode, event: DragEvent) {
 
 .main-badge {
   padding: 1px 4px;
-  border: 1px solid #43558a;
+  border: 1px solid var(--focus);
   border-radius: 4px;
-  background: #26314f;
-  color: #aebfff;
+  background: var(--tint);
+  color: var(--focus);
   font-size: 9px;
   font-weight: 650;
 }

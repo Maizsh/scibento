@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::{
-    codex_bridge::{
-        BridgeError, CodexBridge, CodexPermissionMode, PaperContextFile, RunTurnRequest,
-    },
+    agent::{AgentRouter, BridgeError, PaperContextFile, PermissionMode, RunTurnRequest},
     paper_store::{
         AnnotationRecord, NewAnnotation, PaperContext, PaperDocument, PaperError, PaperStore,
         RegisterPaperContent, SearchHit,
@@ -75,7 +73,7 @@ pub struct PaperQuestionRequest {
     #[serde(default)]
     pub quotes: Vec<PaperQuote>,
     #[serde(default)]
-    pub permission_mode: CodexPermissionMode,
+    pub permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -154,7 +152,7 @@ pub fn list_paper_annotations(
 
 #[tauri::command]
 pub async fn run_paper_question(
-    bridge: State<'_, Arc<CodexBridge>>,
+    bridge: State<'_, Arc<AgentRouter>>,
     store: State<'_, Arc<PaperStore>>,
     request: PaperQuestionRequest,
 ) -> Result<PaperQuestionResponse, PaperCommandError> {
@@ -203,7 +201,7 @@ pub async fn run_paper_question(
 
 #[tauri::command]
 pub async fn translate_selection(
-    bridge: State<'_, Arc<CodexBridge>>,
+    bridge: State<'_, Arc<AgentRouter>>,
     store: State<'_, Arc<PaperStore>>,
     request: TranslateSelectionRequest,
 ) -> Result<TranslationResult, PaperCommandError> {
@@ -219,10 +217,11 @@ fn build_paper_turn_request(
     context: &PaperContext,
     thread_id: Option<String>,
     prompt: String,
-    permission_mode: CodexPermissionMode,
+    permission_mode: PermissionMode,
 ) -> RunTurnRequest {
     let new_thread = thread_id.is_none();
     RunTurnRequest {
+        control: None,
         thread_id,
         workspace_id: new_thread.then(|| format!("paper-{}", &doc_id[..doc_id.len().min(24)])),
         project_path: None,
@@ -234,6 +233,7 @@ fn build_paper_turn_request(
             name: context.context_file_name.clone(),
             content: context.context_file_content.clone(),
         }),
+        developer_instructions: None,
         permission_mode,
     }
 }
@@ -254,9 +254,7 @@ fn build_paper_question_prompt(question: &str, quotes: &[PaperQuote]) -> String 
     prompt
 }
 
-fn turn_answer_or_error(
-    outcome: &crate::codex_bridge::TurnOutcome,
-) -> Result<String, PaperCommandError> {
+fn turn_answer_or_error(outcome: &crate::agent::TurnOutcome) -> Result<String, PaperCommandError> {
     if let Some(answer) = extract_assistant_text(outcome) {
         return Ok(answer);
     }
@@ -296,7 +294,7 @@ mod tests {
 
     #[test]
     fn failed_turn_surfaces_model_error_message() {
-        let outcome = crate::codex_bridge::TurnOutcome {
+        let outcome = crate::agent::TurnOutcome {
             thread_id: "thread-1".into(),
             turn_id: "turn-1".into(),
             status: "failed".into(),

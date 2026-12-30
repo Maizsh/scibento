@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useAppearance } from "@/composables/useAppearance";
 import { basicSetup } from "codemirror";
 import {
   autocompletion,
@@ -13,22 +14,16 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
-import {
-  Compartment,
-  EditorSelection,
-  EditorState,
-} from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import type {
-  LatexCompletionContext,
-  LatexTextRange,
-} from "./types";
+import type { LatexCompletionContext, LatexTextRange } from "./types";
 
 const props = withDefaults(
   defineProps<{
     modelValue: string;
     filePath: string;
+    projectKey?: string;
     readonly?: boolean;
     completionContext?: LatexCompletionContext;
   }>(),
@@ -39,6 +34,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
+  line: [line: number];
   "update:modelValue": [value: string];
   "paste-image": [payload: { file: File; range: LatexTextRange }];
   "drop-assets": [payload: { paths: string[]; range: LatexTextRange }];
@@ -53,99 +49,121 @@ let view: EditorView | null = null;
 let syncing = false;
 
 const latexHighlight = HighlightStyle.define([
-  { tag: [tags.keyword, tags.controlKeyword, tags.modifier], color: "#a8b9ff" },
-  { tag: [tags.string, tags.special(tags.string)], color: "#9fd0a6" },
+  {
+    tag: [tags.keyword, tags.controlKeyword, tags.modifier],
+    color: "var(--focus)",
+  },
+  {
+    tag: [tags.string, tags.special(tags.string)],
+    color: "var(--latex-success)",
+  },
   {
     tag: [tags.comment, tags.lineComment, tags.blockComment],
-    color: "#6f7976",
+    color: "var(--text-subtle)",
     fontStyle: "italic",
   },
-  { tag: [tags.variableName, tags.typeName, tags.className], color: "#e6c688" },
-  { tag: [tags.number, tags.bool, tags.atom], color: "#eda982" },
-  { tag: tags.tagName, color: "#d9b0ef" },
-  { tag: [tags.bracket, tags.punctuation, tags.operator], color: "#aeb7b4" },
-  { tag: tags.heading, color: "#f3f3f3", fontWeight: "700" },
+  {
+    tag: [tags.variableName, tags.typeName, tags.className],
+    color: "var(--latex-warning)",
+  },
+  { tag: [tags.number, tags.bool, tags.atom], color: "var(--latex-number)" },
+  { tag: tags.tagName, color: "var(--latex-tag)" },
+  {
+    tag: [tags.bracket, tags.punctuation, tags.operator],
+    color: "var(--text-muted)",
+  },
+  { tag: tags.heading, color: "var(--text)", fontWeight: "700" },
 ]);
 
-const editorTheme = EditorView.theme(
-  {
-    "&": {
-      height: "100%",
-      backgroundColor: "#181818",
-      color: "#e8e8e8",
-      fontSize: "13px",
+const { resolvedTheme } = useAppearance();
+const themeSlot = new Compartment();
+const editorTheme = (dark: boolean) =>
+  EditorView.theme(
+    {
+      "&": {
+        height: "100%",
+        backgroundColor: "var(--bg)",
+        color: "var(--text)",
+        fontSize: "13px",
+      },
+      ".cm-scroller": {
+        overflow: "auto",
+        fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
+        lineHeight: "1.65",
+      },
+      ".cm-content": {
+        padding: "10px 0 80px",
+        caretColor: "var(--focus)",
+      },
+      ".cm-line": {
+        padding: "0 14px",
+      },
+      ".cm-gutters": {
+        borderRight: "1px solid var(--app-border)",
+        backgroundColor: "var(--surface)",
+        color: "var(--text-subtle)",
+      },
+      ".cm-lineNumbers .cm-gutterElement": {
+        minWidth: "38px",
+        padding: "0 9px 0 8px",
+      },
+      ".cm-activeLine": {
+        backgroundColor: "var(--surface)",
+      },
+      ".cm-activeLineGutter": {
+        backgroundColor: "var(--surface-strong)",
+        color: "var(--text)",
+      },
+      "&.cm-focused": {
+        outline: "none",
+      },
+      "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection":
+        {
+          backgroundColor: "rgb(68 107 228 / 34%)",
+        },
+      ".cm-cursor, .cm-dropCursor": {
+        borderLeftColor: "var(--focus)",
+      },
+      ".cm-matchingBracket": {
+        backgroundColor: "rgb(91 127 240 / 22%)",
+        outline: "1px solid rgb(143 170 255 / 42%)",
+      },
+      ".cm-selectionMatch": {
+        backgroundColor: "var(--tint)",
+      },
+      ".cm-searchMatch": {
+        backgroundColor: "rgb(225 168 95 / 26%)",
+        outline: "1px solid rgb(225 168 95 / 50%)",
+      },
+      ".cm-tooltip": {
+        border: "1px solid var(--app-border-strong)",
+        borderRadius: "8px",
+        backgroundColor: "var(--surface)",
+        color: "var(--text)",
+        boxShadow: "0 12px 28px rgb(0 0 0 / 35%)",
+      },
+      ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+        backgroundColor: "var(--brand)",
+        color: "#fff",
+      },
+      ".cm-panels": {
+        borderColor: "var(--app-border)",
+        backgroundColor: "var(--surface)",
+        color: "var(--text)",
+      },
     },
-    ".cm-scroller": {
-      overflow: "auto",
-      fontFamily: '"JetBrains Mono", "Cascadia Code", Consolas, monospace',
-      lineHeight: "1.65",
-    },
-    ".cm-content": {
-      padding: "10px 0 80px",
-      caretColor: "#9eb2ff",
-    },
-    ".cm-line": {
-      padding: "0 14px",
-    },
-    ".cm-gutters": {
-      borderRight: "1px solid #2d2d2d",
-      backgroundColor: "#161616",
-      color: "#5e6663",
-    },
-    ".cm-lineNumbers .cm-gutterElement": {
-      minWidth: "38px",
-      padding: "0 9px 0 8px",
-    },
-    ".cm-activeLine": {
-      backgroundColor: "rgb(255 255 255 / 3.5%)",
-    },
-    ".cm-activeLineGutter": {
-      backgroundColor: "rgb(255 255 255 / 4%)",
-      color: "#b8c0bd",
-    },
-    "&.cm-focused": {
-      outline: "none",
-    },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": {
-      backgroundColor: "rgb(68 107 228 / 34%)"
-    },
-    ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "#a8b9ff",
-    },
-    ".cm-matchingBracket": {
-      backgroundColor: "rgb(91 127 240 / 22%)",
-      outline: "1px solid rgb(143 170 255 / 42%)",
-    },
-    ".cm-selectionMatch": {
-      backgroundColor: "rgb(255 255 255 / 10%)",
-    },
-    ".cm-searchMatch": {
-      backgroundColor: "rgb(225 168 95 / 26%)",
-      outline: "1px solid rgb(225 168 95 / 50%)",
-    },
-    ".cm-tooltip": {
-      border: "1px solid #454545",
-      borderRadius: "8px",
-      backgroundColor: "#252525",
-      color: "#d8d8d8",
-      boxShadow: "0 12px 28px rgb(0 0 0 / 35%)",
-    },
-    ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
-      backgroundColor: "#34477f",
-      color: "#fff",
-    },
-    ".cm-panels": {
-      borderColor: "#383838",
-      backgroundColor: "#222",
-      color: "#ddd",
-    },
-  },
-  { dark: true },
-);
+    { dark },
+  );
 
 function languageExtension() {
   return StreamLanguage.define(stex);
 }
+
+watch(resolvedTheme, (theme) => {
+  view?.dispatch({
+    effects: themeSlot.reconfigure(editorTheme(theme === "dark")),
+  });
+});
 
 function latexCompletionSource(
   context: CmCompletionContext,
@@ -226,7 +244,7 @@ function createState(content: string) {
       languageSlot.of(languageExtension()),
       EditorState.readOnly.of(props.readonly),
       EditorView.editable.of(!props.readonly),
-      editorTheme,
+      themeSlot.of(editorTheme(resolvedTheme.value === "dark")),
       EditorView.domEventHandlers({
         paste(event, currentView) {
           const items = Array.from(event.clipboardData?.items ?? []);
@@ -337,6 +355,20 @@ function createState(content: string) {
         },
       }),
       EditorView.updateListener.of((update) => {
+        if (update.selectionSet || update.docChanged)
+          emit(
+            "line",
+            update.state.doc.lineAt(update.state.selection.main.head).number,
+          );
+        if (
+          !syncing &&
+          update.view.hasFocus &&
+          (update.selectionSet || update.docChanged)
+        )
+          localStorage.setItem(
+            cursorKey(),
+            String(update.state.selection.main.head),
+          );
         if (update.docChanged && !syncing) {
           emit("update:modelValue", update.state.doc.toString());
         }
@@ -372,10 +404,7 @@ function getCursorLine(): number {
   return view.state.doc.lineAt(view.state.selection.main.head).number;
 }
 
-function getPositionAtPoint(
-  clientX: number,
-  clientY: number,
-): LatexTextRange {
+function getPositionAtPoint(clientX: number, clientY: number): LatexTextRange {
   if (!view) {
     return { from: 0, to: 0 };
   }
@@ -389,7 +418,10 @@ function goToLine(lineNumber: number) {
   if (!view) {
     return;
   }
-  const line = Math.min(Math.max(1, Math.round(lineNumber)), view.state.doc.lines);
+  const line = Math.min(
+    Math.max(1, Math.round(lineNumber)),
+    view.state.doc.lines,
+  );
   const info = view.state.doc.line(line);
   view.dispatch({
     selection: { anchor: info.from },
@@ -426,7 +458,8 @@ function insertBlock(
   );
   let trailing = "\n";
   if (replaceEmptyLine) {
-    trailing = following.startsWith("\n") || changeTo === doc.length ? "" : "\n";
+    trailing =
+      following.startsWith("\n") || changeTo === doc.length ? "" : "\n";
     if (changeTo === doc.length && changeFrom > 0) {
       trailing = "\n";
     }
@@ -504,10 +537,19 @@ watch(
         effects: languageSlot.reconfigure(languageExtension()),
       });
       replaceDocument(props.modelValue, true);
+      restoreCursor();
     }
   },
 );
 
+function cursorKey() {
+  return "desk.cursor." + props.projectKey + "/" + props.filePath;
+}
+function restoreCursor() {
+  const pos = Number(localStorage.getItem(cursorKey()));
+  if (view && pos > 0 && pos <= view.state.doc.length)
+    view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+}
 onMounted(() => {
   if (!host.value) {
     return;
@@ -516,6 +558,7 @@ onMounted(() => {
     state: createState(props.modelValue),
     parent: host.value,
   });
+  restoreCursor();
 });
 
 onBeforeUnmount(() => {
@@ -523,7 +566,24 @@ onBeforeUnmount(() => {
   view = null;
 });
 
+function insertInline(text: string) {
+  if (!view) return;
+  const pos = view.state.selection.main.head;
+  view.dispatch({
+    changes: { from: pos, insert: text },
+    selection: { anchor: pos + text.length },
+    scrollIntoView: true,
+  });
+  view.focus();
+}
+function selectText() {
+  if (!view) return "";
+  const { from, to } = view.state.selection.main;
+  return view.state.sliceDoc(from, to);
+}
 defineExpose({
+  insertInline,
+  selectText,
   focus,
   getCursorLine,
   getPositionAtPoint,
@@ -544,7 +604,7 @@ defineExpose({
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #181818;
+  background: var(--bg);
 }
 
 .latex-code-editor :deep(.cm-editor) {

@@ -529,8 +529,8 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  background: #181818;
-  color: #e6e6e6;
+  background: var(--bg);
+  color: var(--text);
 }
 
 .latex-home-inner {
@@ -545,7 +545,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 28px;
   padding-bottom: 24px;
-  border-bottom: 1px solid #303030;
+  border-bottom: 1px solid var(--app-border);
 }
 
 .home-heading {
@@ -555,7 +555,7 @@ onBeforeUnmount(() => {
 .home-kicker {
   display: block;
   margin-bottom: 7px;
-  color: #8fa3dd;
+  color: var(--focus);
   font-size: 11px;
   font-weight: 650;
   text-transform: uppercase;
@@ -563,7 +563,7 @@ onBeforeUnmount(() => {
 
 .home-heading h1 {
   margin: 0;
-  color: #f2f2f2;
+  color: var(--text);
   font-size: 28px;
   font-weight: 630;
   line-height: 1.25;
@@ -571,7 +571,7 @@ onBeforeUnmount(() => {
 
 .home-heading p {
   margin: 8px 0 0;
-  color: #929292;
+  color: var(--text-subtle);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -592,36 +592,36 @@ onBeforeUnmount(() => {
 }
 
 .home-primary {
-  border: 1px solid #4f69b3;
-  background: #314576;
-  color: #f4f7ff;
-}
-
-.home-primary:hover {
-  background: #38508c;
-}
-
-.home-secondary {
-  border-color: #3a3a3a;
-  background: #242424;
-  color: #d5d5d5;
-}
-
-.home-secondary:hover {
-  background: #2b2b2b;
+  border: 1px solid var(--focus);
+  background: var(--brand);
   color: #fff;
 }
 
+.home-primary:hover {
+  background: var(--brand);
+}
+
+.home-secondary {
+  border-color: var(--app-border-strong);
+  background: var(--surface-strong);
+  color: var(--text);
+}
+
+.home-secondary:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
 .home-ghost {
-  color: #a9a9a9;
+  color: var(--text-muted);
 }
 
 .create-project-panel {
   margin-top: 18px;
   padding: 16px;
-  border: 1px solid #363c4e;
+  border: 1px solid var(--app-border-strong);
   border-radius: 10px;
-  background: #1e2026;
+  background: var(--surface);
 }
 
 .create-project-heading,
@@ -635,14 +635,14 @@ onBeforeUnmount(() => {
 
 .create-project-heading strong {
   display: block;
-  color: #e9e9e9;
+  color: var(--text);
   font-size: 13px;
 }
 
 .create-project-heading span {
   display: block;
   margin-top: 3px;
-  color: #818181;
+  color: var(--text-subtle);
   font-size: 11px;
 }
 
@@ -655,13 +655,13 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #858585;
+  color: var(--text-subtle);
   cursor: pointer;
 }
 
 .create-project-heading > button:hover {
-  background: #30333d;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .create-project-grid {
@@ -678,7 +678,7 @@ onBeforeUnmount(() => {
 }
 
 .create-field > span {
-  color: #9a9a9a;
+  color: var(--text-subtle);
   font-size: 11px;
   font-weight: 560;
 }
@@ -689,11 +689,11 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 34px;
   min-width: 0;
-  border: 1px solid #3a3d47;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
   outline: none;
-  background: #181a1f;
-  color: #dedede;
+  background: var(--bg);
+  color: var(--text);
   font-size: 12px;
 }
 
@@ -705,7 +705,7 @@ onBeforeUnmount(() => {
 .create-field input:focus,
 .create-field select:focus,
 .location-picker:focus-visible {
-  border-color: #5d76bd;
+  border-color: var(--focus);
   box-shadow: 0 0 0 2px rgb(86 111 180 / 18%);
 }
 
@@ -727,12 +727,12 @@ onBeforeUnmount(() => {
 
 .location-picker svg:first-child {
   flex: none;
-  color: #8098dc;
+  color: var(--focus);
 }
 
 .location-picker svg:last-child {
   flex: none;
-  color: #777;
+  color: var(--text-subtle);
 }
 
 .create-project-footer {
@@ -741,7 +741,7 @@ onBeforeUnmount(() => {
 }
 
 .create-helper {
-  color: #727272;
+  color: var(--text-subtle);
   font-size: 11px;
 }
 
@@ -757,23 +757,23 @@ onBeforeUnmount(() => {
   gap: 6px;
   height: 31px;
   padding: 0 12px;
-  border: 1px solid #373a43;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
-  background: #24262c;
-  color: #c4c4c4;
+  background: var(--surface-strong);
+  color: var(--text-muted);
   cursor: pointer;
   font-size: 12px;
 }
 
 .create-project-actions button:hover:not(:disabled) {
-  background: #2f323b;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .create-project-actions button.primary {
-  border-color: #526eb8;
-  background: #334a83;
-  color: #f3f6ff;
+  border-color: var(--focus);
+  background: var(--brand);
+  color: #fff;
 }
 
 .create-project-actions button:disabled {
@@ -783,7 +783,7 @@ onBeforeUnmount(() => {
 
 .home-error {
   margin: 0;
-  color: #f19d9d;
+  color: var(--latex-error);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -791,9 +791,9 @@ onBeforeUnmount(() => {
 .home-error.standalone {
   margin-top: 12px;
   padding: 9px 11px;
-  border: 1px solid #593a3a;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
-  background: #2b2020;
+  background: var(--latex-error-bg);
 }
 
 .project-library {
@@ -812,12 +812,12 @@ onBeforeUnmount(() => {
 }
 
 .library-heading strong {
-  color: #d8d8d8;
+  color: var(--text);
   font-size: 14px;
 }
 
 .library-heading span {
-  color: #747474;
+  color: var(--text-subtle);
   font-size: 11px;
 }
 
@@ -828,10 +828,10 @@ onBeforeUnmount(() => {
   width: 220px;
   height: 31px;
   padding: 0 8px;
-  border: 1px solid #343434;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
-  background: #1e1e1e;
-  color: #797979;
+  background: var(--surface);
+  color: var(--text-subtle);
 }
 
 .library-search input {
@@ -840,7 +840,7 @@ onBeforeUnmount(() => {
   border: 0;
   outline: 0;
   background: transparent;
-  color: #ddd;
+  color: var(--text);
   font-size: 12px;
 }
 
@@ -853,13 +853,13 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #888;
+  color: var(--text-subtle);
   cursor: pointer;
 }
 
 .home-notice {
   margin: -4px 0 10px;
-  color: #77a995;
+  color: var(--latex-success);
   font-size: 11px;
 }
 
@@ -876,9 +876,9 @@ onBeforeUnmount(() => {
   gap: 12px;
   min-width: 0;
   padding: 14px;
-  border: 1px solid #303030;
+  border: 1px solid var(--app-border);
   border-radius: 9px;
-  background: #1e1e1e;
+  background: var(--surface);
   color: inherit;
   cursor: pointer;
   text-align: left;
@@ -888,8 +888,8 @@ onBeforeUnmount(() => {
 }
 
 .project-tile:hover:not(:disabled) {
-  border-color: #46527a;
-  background: #22252d;
+  border-color: var(--focus);
+  background: var(--surface);
 }
 
 .project-tile:focus-visible {
@@ -907,10 +907,10 @@ onBeforeUnmount(() => {
   width: 38px;
   height: 38px;
   place-items: center;
-  border: 1px solid #384263;
+  border: 1px solid var(--focus);
   border-radius: 8px;
-  background: #252d45;
-  color: #a9bcf5;
+  background: var(--tint);
+  color: var(--focus);
 }
 
 .project-tile-body {
@@ -928,7 +928,7 @@ onBeforeUnmount(() => {
 
 .project-tile-title strong {
   overflow: hidden;
-  color: #e9e9e9;
+  color: var(--text);
   font-size: 13px;
   font-weight: 600;
   text-overflow: ellipsis;
@@ -938,16 +938,16 @@ onBeforeUnmount(() => {
 .project-source {
   flex: none;
   padding: 2px 5px;
-  border: 1px solid #3c3f49;
+  border: 1px solid var(--app-border-strong);
   border-radius: 4px;
-  color: #8f96aa;
+  color: var(--focus);
   font-size: 9px;
   font-weight: 600;
 }
 
 .project-path {
   overflow: hidden;
-  color: #777;
+  color: var(--text-subtle);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -957,12 +957,12 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 5px;
-  color: #696969;
+  color: var(--text-subtle);
   font-size: 10px;
 }
 
 .project-arrow {
-  color: #646464;
+  color: var(--text-subtle);
   opacity: 0;
   transition:
     color 140ms ease,
@@ -972,7 +972,7 @@ onBeforeUnmount(() => {
 
 .project-tile:hover .project-arrow,
 .project-tile:focus-visible .project-arrow {
-  color: #aebff3;
+  color: var(--focus);
   opacity: 1;
   transform: translateX(2px);
 }
@@ -984,9 +984,9 @@ onBeforeUnmount(() => {
   justify-content: center;
   gap: 11px;
   min-height: 170px;
-  border: 1px dashed #353535;
+  border: 1px dashed var(--app-border-strong);
   border-radius: 10px;
-  color: #7f7f7f;
+  color: var(--text-subtle);
   font-size: 12px;
 }
 
@@ -996,13 +996,13 @@ onBeforeUnmount(() => {
 }
 
 .project-empty strong {
-  color: #b8b8b8;
+  color: var(--text-muted);
   font-size: 13px;
 }
 
 .project-empty span {
   margin-top: 4px;
-  color: #737373;
+  color: var(--text-subtle);
   font-size: 11px;
 }
 
@@ -1012,9 +1012,9 @@ onBeforeUnmount(() => {
   display: grid;
   width: 278px;
   padding: 6px;
-  border: 1px solid #42454f;
+  border: 1px solid var(--app-border-strong);
   border-radius: 9px;
-  background: #24252a;
+  background: var(--surface-strong);
   box-shadow: 0 14px 38px rgb(0 0 0 / 46%);
 }
 
@@ -1023,7 +1023,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 7px;
   padding: 6px 7px 3px;
-  color: #aebff2;
+  color: var(--focus);
   font-size: 11px;
   font-weight: 650;
 }
@@ -1031,7 +1031,7 @@ onBeforeUnmount(() => {
 .project-menu-path {
   margin: 0 7px 6px;
   overflow: hidden;
-  color: #858585;
+  color: var(--text-subtle);
   font-size: 10px;
   line-height: 1.45;
   text-overflow: ellipsis;
@@ -1042,7 +1042,7 @@ onBeforeUnmount(() => {
   display: block;
   height: 1px;
   margin: 2px 4px 5px;
-  background: #3a3c44;
+  background: var(--surface-hover);
 }
 
 .project-context-menu button {
@@ -1054,15 +1054,15 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #d5d5d5;
+  color: var(--text);
   cursor: pointer;
   font-size: 12px;
   text-align: left;
 }
 
 .project-context-menu button:hover {
-  background: #353840;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .spin {

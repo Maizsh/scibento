@@ -1,4 +1,11 @@
 <script setup lang="ts">
+import WritingRail from "./WritingRail.vue";
+import ChapterHistory from "./ChapterHistory.vue";
+import type { Heading } from "./outline";
+import { insertion } from "@/composables/useWriting";
+import { readBytes, report, type Asset } from "@/composables/useResearch";
+import { vModal } from "@/composables/modal";
+import { shortcutModifier } from "../../lib/platform";
 import {
   computed,
   nextTick,
@@ -11,25 +18,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
-  ArrowLeft,
+  FileCode2,
+  ScanText,
+  PanelRight,
+  Ellipsis,
   Check,
   CircleAlert,
-  Crosshair,
-  Download,
-  FileCode2,
-  FileText,
   ImagePlus,
   ListChecks,
   LoaderCircle,
-  MessageSquareText,
   Play,
-  Save,
   ScrollText,
   Sparkles,
   Square,
   TriangleAlert,
-  Wifi,
-  WifiOff,
   X,
 } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
@@ -84,8 +86,17 @@ interface DeltaPayload {
   workspace_id?: string | null;
 }
 
+interface ProgressPayload {
+  step_text: string;
+  thread_id?: string | null;
+  workspace_id?: string | null;
+}
+
 const props = withDefaults(
   defineProps<{
+    documentPending?: boolean;
+    active?: boolean;
+    compact?: boolean;
     permissionMode?: CodexPermissionMode;
   }>(),
   {
@@ -138,7 +149,9 @@ const diagnosticsOpen = ref(false);
 const diagnosticTab = ref<"problems" | "log">("problems");
 const previewPath = ref<string | null>(null);
 const previewRevision = ref(0);
-const offline = ref(window.localStorage.getItem("scibento.latexOffline") === "true");
+const offline = ref(
+  window.localStorage.getItem("scibento.latexOffline") === "true",
+);
 const completionContext = ref<LatexCompletionContext>({
   citations: [],
   labels: [],
@@ -156,30 +169,73 @@ const compileFixLoading = ref(false);
 const compileFixError = ref("");
 const compileFixProposal = ref<LatexCompileFixProposal | null>(null);
 const lastCompileEntry = ref("");
-const storedHiddenPanes = window.localStorage.getItem(
-  "scibento.latexHiddenPanes",
-);
-const hiddenPaneIds = ref<string[]>(
-  (() => {
-    try {
-      const parsed = storedHiddenPanes ? JSON.parse(storedHiddenPanes) : [];
-      const validIds = new Set(latexWindows.map((window) => window.id));
-      return Array.isArray(parsed)
-        ? parsed.filter(
-            (id): id is string =>
-              typeof id === "string" && validIds.has(id),
-          )
-        : [];
-    } catch {
-      return [];
-    }
-  })(),
-);
+const hiddenPaneIds = ref<string[]>(["chat"]);
+const tools = ref<HTMLDetailsElement>();
+const saveError = ref("");
+async function reloadFromDisk() {
+  if (!project.value || saving.value) return;
+  if (
+    dirty.value &&
+    !window.confirm("放弃当前文件未保存的更改，重新读取磁盘内容？")
+  )
+    return;
+  const path = activeFilePath.value;
+  const before = editorContent.value;
+  try {
+    const content = await invoke<string>("read_latex_file", {
+      projectId: project.value.id,
+      path,
+    });
+    if (path !== activeFilePath.value || before !== editorContent.value) return;
+    editorContent.value = savedContent.value = content;
+    saveError.value = "";
+    setStatus("已重新载入", "success");
+  } catch (e) {
+    saveError.value = errorMessage(e);
+  }
+}
+
+function texFiles(nodes: LatexFileNode[]): string[] {
+  return nodes.flatMap((n) =>
+    n.kind === "file"
+      ? /\.tex$/i.test(n.path)
+        ? [n.path]
+        : []
+      : texFiles(n.children),
+  );
+}
+function selectMain(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  emitWorkspace("entry", select.value);
+  select.value = project.value?.mainFile || "";
+  if (tools.value) tools.value.open = false;
+}
+function lineMenu(event: MouseEvent) {
+  const line = (event.target as Element).closest(
+    ".cm-lineNumbers .cm-gutterElement",
+  );
+  if (!line || !tools.value || !previewPath.value) return;
+  const row = Number(line.textContent);
+  if (!row) return;
+  event.preventDefault();
+  editorRef.value?.goToLine(row);
+  tools.value.open = true;
+}
+function dismissTools(event: Event) {
+  if (
+    event.target instanceof Element &&
+    event.target.closest('[title="更多操作"]')
+  )
+    return;
+  if (tools.value && !tools.value.contains(event.target as Node))
+    tools.value.open = false;
+}
 const chatMessages = ref<
   Array<{ id: number; role: "user" | "assistant"; content: string }>
 >([]);
 const chatInput = ref("");
 const chatRunning = ref(false);
+const chatStatusText = ref("");
 const chatThreadId = ref<string | null>(null);
 const activeChatStreamId = ref<number | null>(null);
 let nextChatMessageId = 1;
@@ -189,9 +245,11 @@ let saveTimer = 0;
 let savePromise: Promise<boolean> | null = null;
 let unlistenBuild: UnlistenFn | null = null;
 let unlistenDelta: UnlistenFn | null = null;
+let unlistenProgress: UnlistenFn | null = null;
 
 const dirty = computed(
-  () => Boolean(activeFilePath.value) && editorContent.value !== savedContent.value,
+  () =>
+    Boolean(activeFilePath.value) && editorContent.value !== savedContent.value,
 );
 const selectedTreePath = computed(
   () => activeAssetPath.value || activeFilePath.value,
@@ -202,9 +260,6 @@ const errorCount = computed(
 const warningCount = computed(
   () => diagnostics.value.filter((item) => item.severity === "warning").length,
 );
-const hiddenWindows = computed(() =>
-  latexWindows.filter((window) => hiddenPaneIds.value.includes(window.id)),
-);
 const canRequestCompileFix = computed(
   () =>
     !building.value &&
@@ -213,6 +268,18 @@ const canRequestCompileFix = computed(
       buildLog.value.length > 0 ||
       statusKind.value === "error"),
 );
+function errorCode(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
+  }
+  return "";
+}
+
 function errorMessage(error: unknown): string {
   if (typeof error === "string") {
     return error;
@@ -313,6 +380,7 @@ async function saveCurrent(): Promise<boolean> {
         projectId,
         path,
         content,
+        expectedContent: savedContent.value,
       });
       if (activeFilePath.value === path) {
         savedContent.value = content;
@@ -321,10 +389,12 @@ async function saveCurrent(): Promise<boolean> {
         }
       }
       void refreshCompletionContext();
+      saveError.value = "";
       setStatus("已保存", "success");
       return true;
     } catch (error) {
-      setStatus(errorMessage(error), "error");
+      saveError.value = errorMessage(error);
+      setStatus(saveError.value, "error");
       return false;
     } finally {
       saving.value = false;
@@ -348,6 +418,7 @@ async function refreshCompletionContext() {
   }
 }
 
+let fileRequest = 0;
 async function openAsset(path: string) {
   if (!project.value) {
     return;
@@ -362,6 +433,7 @@ async function openAsset(path: string) {
     window.clearTimeout(saveTimer);
     saveTimer = 0;
   }
+  fileRequest++;
   activeAssetPath.value = path;
   editorLoading.value = false;
   setStatus("资源预览", "idle");
@@ -385,7 +457,10 @@ async function openFile(path: string) {
       return;
     }
   }
-  if (path === activeFilePath.value && editorContent.value === savedContent.value) {
+  const request = ++fileRequest;
+  if (path === activeFilePath.value) {
+    editorLoading.value = false;
+    activeAssetPath.value = "";
     return;
   }
   if (saveTimer) {
@@ -399,15 +474,16 @@ async function openFile(path: string) {
       projectId: project.value.id,
       path,
     });
+    if (request !== fileRequest) return;
     activeFilePath.value = path;
     editorContent.value = content;
     savedContent.value = content;
     setStatus("已打开", "idle");
     await nextTick();
   } catch (error) {
-    setStatus(errorMessage(error), "error");
+    if (request === fileRequest) setStatus(errorMessage(error), "error");
   } finally {
-    editorLoading.value = false;
+    if (request === fileRequest) editorLoading.value = false;
   }
 }
 
@@ -440,6 +516,7 @@ async function openProject(
     const payload = await invoke<LatexProject>("open_latex_project", {
       projectId,
     });
+    fileRequest++;
     const previousId = project.value?.id;
     const switchingProject = previousId !== payload.id;
     if (switchingProject) {
@@ -449,9 +526,16 @@ async function openProject(
       chatThreadId.value = null;
       activeChatStreamId.value = null;
       chatRunning.value = false;
+      chatStatusText.value = "";
       lastCompileEntry.value = "";
     }
     project.value = payload;
+    if (switchingProject) {
+      hiddenPaneIds.value =
+        localStorage.getItem("latex.preview." + payload.id) === "false"
+          ? ["preview", "chat"]
+          : ["chat"];
+    }
     window.localStorage.setItem("scibento.latexProject", payload.id);
     updateProjectSummary(payload);
     previewPath.value = payload.pdfPath;
@@ -459,12 +543,14 @@ async function openProject(
     diagnostics.value = [];
     buildLog.value = [];
     const previousPath = selectedTreePath.value;
-    const keepPath = !switchingProject && treeContains(payload.files, previousPath)
-      ? previousPath
-      : "";
-    const nextPath = preferredPath && treeContains(payload.files, preferredPath)
-      ? preferredPath
-      : keepPath || payload.mainFile;
+    const keepPath =
+      !switchingProject && treeContains(payload.files, previousPath)
+        ? previousPath
+        : "";
+    const nextPath =
+      preferredPath && treeContains(payload.files, preferredPath)
+        ? preferredPath
+        : keepPath || payload.mainFile;
     activeAssetPath.value = "";
     activeFilePath.value = "";
     editorContent.value = "";
@@ -494,7 +580,7 @@ async function bootstrap() {
   homeLoading.value = true;
   homeError.value = "";
   try {
-    const list = await invoke<LatexProjectSummary[]>("list_latex_projects");
+    const list = await invoke<LatexProjectSummary[]>("writing_catalog");
     projects.value = list;
   } catch (error) {
     const message = errorMessage(error);
@@ -522,19 +608,35 @@ async function withHomeBusy(task: () => Promise<void>) {
   }
 }
 
+const emitWorkspace = defineEmits<{
+  entry: [file: string];
+  settings: [];
+  attach: [a: Asset];
+  "open-asset": [a: Asset];
+  create: [];
+  browse: [];
+  "open-existing": [id: string];
+  "project-list": [];
+}>();
 function openProjectFromHome(projectId: string) {
+  emitWorkspace("open-existing", projectId);
+}
+function loadFromHome(projectId: string) {
   void withHomeBusy(async () => {
-    await openProject(projectId);
+    await openProject(
+      projectId,
+      localStorage.getItem("desk.tex." + projectId) || undefined,
+    );
   });
 }
 
-function openProjectFolder(path: string) {
+function openProjectFolder(path: string, file?: string) {
   void withHomeBusy(async () => {
     const summary = await invoke<LatexProjectSummary>("open_latex_folder", {
       path,
     });
     storeProjectSummary(summary);
-    await openProject(summary.id);
+    await openProject(summary.id, file);
   });
 }
 
@@ -550,7 +652,7 @@ async function revealProjectFolder(projectId: string) {
 
 function createProject(request: {
   name: string;
-  template: "zh_article" | "en_article";
+  template: "zh_article" | "en_article" | "thesis";
   parentPath: string;
 }) {
   void withHomeBusy(async () => {
@@ -560,7 +662,7 @@ function createProject(request: {
       parentPath: request.parentPath,
     });
     storeProjectSummary(summary);
-    await openProject(summary.id, "main.tex");
+    await openProject(summary.id);
   });
 }
 
@@ -571,7 +673,7 @@ function importProjectArchive(sourcePath: string) {
       name: null,
     });
     storeProjectSummary(summary);
-    await openProject(summary.id, "main.tex");
+    await openProject(summary.id);
   });
 }
 
@@ -582,8 +684,7 @@ async function returnToProjects() {
   if (dirty.value && !(await saveCurrent())) {
     return;
   }
-  homeVisible.value = true;
-  homeError.value = "";
+  emitWorkspace("project-list");
 }
 
 function closePane(id: string) {
@@ -599,7 +700,9 @@ async function openPane(id: string) {
   if (!latexWindows.some((window) => window.id === id)) {
     return;
   }
-  hiddenPaneIds.value = hiddenPaneIds.value.filter((hiddenId) => hiddenId !== id);
+  hiddenPaneIds.value = hiddenPaneIds.value.filter(
+    (hiddenId) => hiddenId !== id,
+  );
   await nextTick();
   windowWorkspace.value?.activate(id);
   if (id === "chat") {
@@ -609,14 +712,17 @@ async function openPane(id: string) {
   }
 }
 
-function paneIcon(id: string) {
-  if (id === "editor") {
-    return FileCode2;
+function resetChat() {
+  if (chatRunning.value) {
+    return;
   }
-  if (id === "preview") {
-    return FileText;
-  }
-  return MessageSquareText;
+  chatGeneration += 1;
+  chatMessages.value = [];
+  chatInput.value = "";
+  chatThreadId.value = null;
+  activeChatStreamId.value = null;
+  chatStatusText.value = "";
+  chatPane.value?.focusInput();
 }
 
 async function sendChat() {
@@ -634,6 +740,7 @@ async function sendChat() {
   chatInput.value = "";
   activeChatStreamId.value = null;
   chatRunning.value = true;
+  chatStatusText.value = "";
   try {
     const response = await invoke<LatexChatResponse>("run_latex_chat", {
       request: {
@@ -662,6 +769,9 @@ async function sendChat() {
     }
   } catch (error) {
     if (generation === chatGeneration && project.value?.id === projectId) {
+      if (errorCode(error) === "latex_chat_thread_reset") {
+        chatThreadId.value = null;
+      }
       const streamed = chatMessages.value.find(
         (item) => item.id === activeChatStreamId.value,
       );
@@ -679,9 +789,25 @@ async function sendChat() {
   } finally {
     if (generation === chatGeneration) {
       chatRunning.value = false;
+      chatStatusText.value = "";
       await nextTick();
       chatPane.value?.focusInput();
     }
+  }
+}
+
+function handleChatProgress(payload: ProgressPayload) {
+  const currentProject = project.value;
+  if (
+    !currentProject ||
+    !chatRunning.value ||
+    !payload.step_text ||
+    payload.workspace_id !== `latex-chat-${currentProject.id.slice(0, 44)}`
+  ) {
+    return;
+  }
+  if (!payload.step_text.startsWith("Codex · ")) {
+    chatStatusText.value = payload.step_text;
   }
 }
 
@@ -692,8 +818,7 @@ function handleChatDelta(payload: DeltaPayload) {
     !chatRunning.value ||
     payload.kind !== "assistant" ||
     !payload.delta ||
-    payload.workspace_id !==
-      `latex-chat-${currentProject.id.slice(0, 44)}`
+    payload.workspace_id !== `latex-chat-${currentProject.id.slice(0, 44)}`
   ) {
     return;
   }
@@ -847,13 +972,8 @@ async function insertImageFromPreview(options: LatexImageInsertOptions) {
   }
 }
 
-async function insertImportedImages(
-  paths: string[],
-  range?: LatexTextRange,
-) {
-  const uniquePaths = Array.from(
-    new Set(paths.filter(isInsertableImagePath)),
-  );
+async function insertImportedImages(paths: string[], range?: LatexTextRange) {
+  const uniquePaths = Array.from(new Set(paths.filter(isInsertableImagePath)));
   if (!uniquePaths.length || !project.value) {
     return;
   }
@@ -960,11 +1080,7 @@ async function handleEditorImagePaste(payload: {
   }
   imageActionBusy.value = true;
   try {
-    const stored = await storeBrowserFile(
-      payload.file,
-      extension,
-      "pasted",
-    );
+    const stored = await storeBrowserFile(payload.file, extension, "pasted");
     await reloadProjectAfterImageMutation();
     await insertImportedImages([stored.path], payload.range);
     if (stored.reused) {
@@ -1094,7 +1210,7 @@ async function requestCompileFix() {
       lastCompileEntry.value &&
       treeContains(project.value.files, lastCompileEntry.value)
         ? lastCompileEntry.value
-        : activeFilePath.value || project.value.mainFile;
+        : project.value.mainFile;
     compileFixProposal.value = await invoke<LatexCompileFixProposal>(
       "propose_latex_compile_fix",
       {
@@ -1116,7 +1232,12 @@ async function requestCompileFix() {
 
 async function applyCompileFix() {
   const proposal = compileFixProposal.value;
-  if (!proposal || !project.value || building.value || compileFixLoading.value) {
+  if (
+    !proposal ||
+    !project.value ||
+    building.value ||
+    compileFixLoading.value
+  ) {
     return;
   }
   compileFixLoading.value = true;
@@ -1147,7 +1268,7 @@ async function applyCompileFix() {
     await refreshCompletionContext();
     closeCompileFix();
     compileFixLoading.value = false;
-    setStatus("Codex 修改已应用，正在重新编译", "working");
+    setStatus("Agent 修改已应用，正在重新编译", "working");
     await compileProject(lastCompileEntry.value || undefined);
   } catch (error) {
     compileFixError.value = errorMessage(error);
@@ -1249,6 +1370,7 @@ async function handleEditorAssetDrop(payload: {
 function editorDropAccepts(event: DragEvent): boolean {
   const types = Array.from(event.dataTransfer?.types ?? []);
   return (
+    types.includes("sci-assets") ||
     types.includes("Files") ||
     types.includes("application/x-scibento-latex-asset-paths") ||
     getDraggingAssetPaths().length > 0
@@ -1276,6 +1398,19 @@ function handleEditorDragLeave(event: DragEvent) {
   externalDropActive.value = false;
 }
 
+async function dropResources(ids: string[], range: LatexTextRange) {
+  try {
+    const { assets, readBytes } = await import("@/composables/useResearch");
+    const files = await Promise.all(
+      assets.value
+        .filter((a) => ids.includes(a.id))
+        .map(async (a) => new File([await readBytes(a)], a.name)),
+    );
+    await handleEditorFileDrop({ files, range });
+  } catch (e) {
+    setStatus(errorMessage(e), "error");
+  }
+}
 function handleEditorDrop(event: DragEvent) {
   if (!editorDropAccepts(event)) {
     return;
@@ -1287,6 +1422,11 @@ function handleEditorDrop(event: DragEvent) {
     event.clientX,
     event.clientY,
   ) ?? { from: 0, to: 0 };
+  const ids = event.dataTransfer?.getData("sci-assets");
+  if (ids) {
+    void dropResources(ids.split(","), range);
+    return;
+  }
   const raw = event.dataTransfer?.getData(
     "application/x-scibento-latex-asset-paths",
   );
@@ -1333,11 +1473,12 @@ async function compileProject(entryOverride?: string) {
     diagnosticTab.value = "log";
     return;
   }
+  diagnosticsOpen.value = false;
   building.value = true;
   const compileEntry =
     entryOverride && treeContains(project.value.files, entryOverride)
       ? entryOverride
-      : activeFilePath.value || project.value.mainFile;
+      : project.value.mainFile;
   lastCompileEntry.value = compileEntry;
   diagnostics.value = [];
   buildLog.value = [];
@@ -1376,9 +1517,8 @@ async function compileProject(entryOverride?: string) {
           lastCompiledAt: Date.now(),
         };
       }
-      if (result.diagnostics.length) {
-        diagnosticsOpen.value = true;
-      }
+      if (!hiddenPaneIds.value.includes("preview"))
+        windowWorkspace.value?.activate("preview");
     } else {
       const count = result.diagnostics.filter(
         (item) => item.severity === "error",
@@ -1429,7 +1569,7 @@ async function forwardSync(lineOverride?: number) {
       path: activeFilePath.value,
       line,
     });
-    windowWorkspace.value?.activate("preview");
+    await openPane("preview");
     await nextTick();
     const moved = await previewRef.value?.jumpToSyncLocation(
       target.page,
@@ -1468,10 +1608,7 @@ async function locateSourceFromPreview(location: LatexReverseSync) {
   windowWorkspace.value?.activate("editor");
   await nextTick();
   editorRef.value?.goToLine(location.line);
-  setStatus(
-    `已定位到 ${location.path} · 第 ${location.line} 行`,
-    "success",
-  );
+  setStatus(`已定位到 ${location.path} · 第 ${location.line} 行`, "success");
 }
 
 async function applyPreviewEdit(proposal: LatexEditProposal) {
@@ -1495,10 +1632,7 @@ async function applyPreviewEdit(proposal: LatexEditProposal) {
       proposal.replacement,
     ) ?? false;
   if (!replaced) {
-    setStatus(
-      "源码在生成修改后发生了变化，请重新划词生成",
-      "error",
-    );
+    setStatus("源码在生成修改后发生了变化，请重新划词生成", "error");
     return;
   }
   const saved = await saveCurrent();
@@ -1515,7 +1649,10 @@ function handlePreviewSyncError(message: string) {
 function toggleOffline() {
   offline.value = !offline.value;
   window.localStorage.setItem("scibento.latexOffline", String(offline.value));
-  setStatus(offline.value ? "已切换为离线编译" : "已切换为在线获取缺失宏包", "idle");
+  setStatus(
+    offline.value ? "已切换为离线编译" : "已切换为在线获取缺失宏包",
+    "idle",
+  );
 }
 
 function toggleDiagnostics(tab?: "problems" | "log") {
@@ -1562,6 +1699,13 @@ async function openDiagnostic(diagnostic: LatexDiagnostic) {
 }
 
 function handleWindowKeydown(event: KeyboardEvent) {
+  if (
+    !props.active ||
+    event.defaultPrevented ||
+    (event.target as Element)?.closest?.(".agent-area")
+  )
+    return;
+  if (event.key === "Escape" && tools.value) tools.value.open = false;
   if (homeVisible.value) {
     return;
   }
@@ -1580,9 +1724,12 @@ function handleWindowKeydown(event: KeyboardEvent) {
 }
 
 watch(hiddenPaneIds, (value) => {
-  window.localStorage.setItem("scibento.latexHiddenPanes", JSON.stringify(value));
+  if (project.value)
+    localStorage.setItem(
+      "latex.preview." + project.value.id,
+      String(!value.includes("preview")),
+    );
 });
-
 watch(editorContent, () => {
   if (
     editorLoading.value ||
@@ -1598,7 +1745,7 @@ onMounted(() => {
   window.addEventListener("keydown", handleWindowKeydown);
   if ("__TAURI_INTERNALS__" in window) {
     void listen<LatexBuildProgressPayload>("latex:build_progress", (event) => {
-      if (event.payload.projectId !== project.value?.id) {
+      if (!building.value || event.payload.projectId !== project.value?.id) {
         return;
       }
       buildLog.value.push(event.payload.line);
@@ -1617,8 +1764,13 @@ onMounted(() => {
     }).then((unlisten) => {
       unlistenDelta = unlisten;
     });
+    void listen<ProgressPayload>("turn:progress", (event) => {
+      handleChatProgress(event.payload);
+    }).then((unlisten) => {
+      unlistenProgress = unlisten;
+    });
   }
-  void bootstrap();
+  if (homeVisible.value && !props.documentPending) void bootstrap();
 });
 
 onBeforeUnmount(() => {
@@ -1628,17 +1780,224 @@ onBeforeUnmount(() => {
   }
   unlistenBuild?.();
   unlistenDelta?.();
+  unlistenProgress?.();
   externalDropActive.value = false;
   if (building.value && project.value) {
     void invoke("cancel_latex_build", { projectId: project.value.id });
   }
 });
+onMounted(() => document.addEventListener("pointerdown", dismissTools));
+onBeforeUnmount(() =>
+  document.removeEventListener("pointerdown", dismissTools),
+);
+const versionsOpen = ref(false);
+const citation = ref<Asset>();
+const citationKey = ref("");
+const citationTitle = ref("");
+const citationBusy = ref(false);
+const texPath = computed(() => /\.tex$/i.test(activeFilePath.value));
+const currentLine = ref(1);
+watch(activeFilePath, () => (currentLine.value = 1));
+const wordCount = computed(
+  () =>
+    (
+      editorContent.value
+        .replace(/\\\w+|%[^\n]*/g, "")
+        .match(/[\u3400-\u9fff]|\w+/g) || []
+    ).length,
+);
+function texLiteral(value: string) {
+  return value.replace(/[\\{}#$%&_~^]/g, (c) =>
+    c === "\\"
+      ? "\\textbackslash{}"
+      : c === "~"
+        ? "\\textasciitilde{}"
+        : c === "^"
+          ? "\\textasciicircum{}"
+          : "\\" + c,
+  );
+}
+async function navigateHeading(row: Heading) {
+  await openFile(row.path);
+  if (activeFilePath.value !== row.path) return;
+  await openPane("editor");
+  editorRef.value?.goToLine(row.line);
+}
+async function showHistory() {
+  if (!activeFilePath.value || !project.value || !(await saveCurrent())) return;
+  versionsOpen.value = true;
+}
+async function restoreSource(value: string) {
+  if (!project.value) return false;
+  try {
+    await invoke("write_latex_file", {
+      projectId: project.value.id,
+      path: activeFilePath.value,
+      content: value,
+      expectedContent: savedContent.value,
+    });
+    savedContent.value = editorContent.value = value;
+    setStatus("已恢复版本", "success");
+    void refreshCompletionContext();
+    return true;
+  } catch (e) {
+    saveError.value = errorMessage(e);
+    return false;
+  }
+}
+async function toggleTools() {
+  await openPane("editor");
+  if (tools.value) tools.value.open = !tools.value.open;
+}
+async function prepareInsert() {
+  if (!texPath.value || !project.value || editorLoading.value) {
+    report("请先选择 .tex 文件");
+    return false;
+  }
+  activeAssetPath.value = "";
+  await openPane("editor");
+  return !!editorRef.value;
+}
+async function cite(key: string) {
+  if (await prepareInsert())
+    editorRef.value?.insertInline("\\cite{" + key + "}");
+}
+async function newSection(name: string) {
+  if (!(await prepareInsert())) return;
+  const end = editorContent.value.indexOf("\\end{document}");
+  const range = end < 0 ? undefined : { from: end, to: end };
+  editorRef.value?.insertBlock("\\section{" + texLiteral(name) + "}", range);
+}
+async function addImage(path: string) {
+  if (await prepareInsert()) await insertImportedImages([path]);
+}
+async function insertMaterial(asset: Asset) {
+  if (!(await prepareInsert())) return;
+  if (asset.kind === "文献") {
+    citationKey.value = "";
+    citationTitle.value = asset.name.replace(/\.pdf$/i, "");
+    citation.value = asset;
+  } else if (isInsertableImagePath(asset.path)) {
+    await importImagesAndInsert([asset.path]);
+  } else {
+    try {
+      const path = await storeArbitraryFile(
+        new File(
+          [await readBytes(asset)],
+          asset.path.split(/[/\\]/).pop() || asset.name,
+        ),
+        "",
+      );
+      await reloadProjectAfterImageMutation();
+      setStatus("已复制到 " + path, "success");
+    } catch (e) {
+      report(errorMessage(e));
+    }
+  }
+}
+async function confirmCitation() {
+  const p = project.value,
+    key = citationKey.value.trim();
+  if (!p || !key || citationBusy.value) return;
+  if (!/^[A-Za-z0-9:_.-]+$/.test(key))
+    return report("引用键仅支持字母、数字和 : _ . -");
+  citationBusy.value = true;
+  try {
+    if (!completionContext.value.citations.includes(key)) {
+      if (!treeContains(p.files, "references.bib"))
+        throw new Error(
+          "该工程没有 references.bib，请先在工程中添加参考文献条目",
+        );
+      const args = { projectId: p.id, path: "references.bib" };
+      const before = await invoke<string>("read_latex_file", args);
+      const keys = Array.from(
+        before.matchAll(/@\w+\s*[{(]\s*([^,\s]+)/g),
+        (m) => m[1],
+      );
+      if (!keys.includes(key)) {
+        if (!citationTitle.value.trim()) throw new Error("请填写文献标题");
+        const content =
+          before +
+          "\n@misc{" +
+          key +
+          ",\n  title = {" +
+          texLiteral(citationTitle.value.trim()) +
+          "}\n}\n";
+        await invoke("write_latex_file", {
+          ...args,
+          content,
+          expectedContent: before,
+        });
+      }
+      await refreshCompletionContext();
+    }
+    citation.value = undefined;
+    await nextTick();
+    await cite(key);
+  } catch (e) {
+    report(errorMessage(e));
+  } finally {
+    citationBusy.value = false;
+  }
+}
+watch(
+  () => [
+    insertion.value,
+    props.active,
+    project.value?.id,
+    editorLoading.value,
+    activeFilePath.value,
+    editorRef.value,
+  ],
+  () => {
+    const target = insertion.value;
+    if (
+      target &&
+      props.active &&
+      target.id === project.value?.id &&
+      !editorLoading.value &&
+      editorRef.value &&
+      activeFilePath.value
+    ) {
+      insertion.value = undefined;
+      void insertMaterial(target.asset);
+    }
+  },
+  { flush: "post" },
+);
+function selectionText() {
+  return editorRef.value?.selectText() || "";
+}
+defineExpose({
+  showHistory,
+  toggleTools,
+  selectionText,
+  openFile,
+  dirty,
+  building,
+  saving,
+  chatRunning,
+  openProject,
+  loadFromHome,
+  openProjectFolder,
+  project,
+  homeVisible,
+  activeFilePath,
+  saveCurrent,
+});
 </script>
 
 <template>
   <div class="latex-workspace">
+    <div
+      v-if="homeVisible && documentPending"
+      role="status"
+      style="margin: auto; color: var(--text)"
+    >
+      {{ homeError || "正在打开论文…" }}
+    </div>
     <LatexProjectHome
-      v-if="homeVisible"
+      v-else-if="homeVisible"
       :projects="projects"
       :loading="homeLoading"
       :busy="homeBusy"
@@ -1650,439 +2009,541 @@ onBeforeUnmount(() => {
       @import-archive="importProjectArchive"
     />
     <template v-else>
-      <header class="latex-workspace-bar">
-        <button
-          type="button"
-          class="project-back-button"
-          title="返回项目列表"
-          :disabled="building"
-          @click="returnToProjects"
-        >
-          <ArrowLeft :size="15" aria-hidden="true" />
-          <span>项目</span>
-        </button>
-        <div class="project-context" :title="project?.rootPath">
-          <FileCode2 :size="17" aria-hidden="true" />
-          <div>
-            <strong>{{ project?.name || "论文项目" }}</strong>
-            <span>{{ project?.isExternal ? "本地文件夹" : "应用项目" }}</span>
-          </div>
-        </div>
-        <div v-if="hiddenWindows.length" class="closed-pane-buttons">
-          <button
-            v-for="pane in hiddenWindows"
-            :key="pane.id"
-            type="button"
-            class="open-pane-button"
-            @click="openPane(pane.id)"
+      <WritingRail
+        :line="currentLine"
+        v-if="project"
+        :project="project"
+        :active="!!active"
+        :compact="!!compact"
+        :path="activeFilePath"
+        :text="editorContent"
+        :completion="completionContext"
+        @navigate="navigateHeading"
+        @settings="emitWorkspace('settings')"
+        @open="emitWorkspace('open-asset', $event)"
+        @attach="emitWorkspace('attach', $event)"
+        @insert="insertMaterial"
+        @image="addImage"
+        @cite="cite"
+        @section="newSection"
+      >
+        <LatexFileTree
+          :project-id="project.id"
+          :nodes="project.files"
+          :selected-path="selectedTreePath"
+          :main-file="project.mainFile"
+          :before-change="saveCurrent"
+          @open="handleTreeOpen"
+          @changed="handleTreeChanged"
+          @error="handleTreeError"
+          @drop-files="handleTreeFileDrop"
+        />
+      </WritingRail>
+      <ChapterHistory
+        v-if="versionsOpen && project"
+        :project-id="project.id"
+        :path="activeFilePath"
+        :text="editorContent"
+        :restore="restoreSource"
+        @close="versionsOpen = false"
+      />
+      <dialog
+        v-if="citation"
+        v-modal
+        class="choose-entry"
+        @cancel="citation = undefined"
+      >
+        <form @submit.prevent="confirmCitation">
+          <h2>插入引用</h2>
+          <input
+            required
+            v-model.trim="citationKey"
+            list="bib-keys"
+            placeholder="BibTeX 引用键"
+            autofocus
+          />
+          <datalist id="bib-keys">
+            <option v-for="k in completionContext.citations" :key="k">
+              {{ k }}
+            </option>
+          </datalist>
+          <template v-if="!completionContext.citations.includes(citationKey)"
+            ><input
+              v-model="citationTitle"
+              aria-label="文献标题"
+              required
+            /><small>新条目将以标题写入 references.bib</small></template
           >
-            <component :is="paneIcon(pane.id)" :size="14" aria-hidden="true" />
-            打开{{ pane.shortLabel ?? pane.title }}
-          </button>
-        </div>
-        <div class="toolbar-spacer"></div>
-      </header>
+          <button type="submit" :disabled="citationBusy">插入引用</button
+          ><button type="button" @click="citation = undefined">取消</button>
+        </form>
+      </dialog>
       <WindowWorkspace
-      ref="windowWorkspace"
-      :windows="latexWindows"
-      v-model:hidden-ids="hiddenPaneIds"
-      storage-key="scibento.latexWindowLayout"
-      default-active="editor"
-      :compact-breakpoint="1010"
-    >
-      <template #editor>
-        <section class="latex-editor-window" aria-label="LaTeX 编辑器">
-          <header class="latex-toolbar">
-            <WorkspaceDragHandle window-id="editor" label="移动 LaTeX 编辑器窗口" />
-            <div class="pane-toolbar-title">
-              <FileCode2 :size="17" aria-hidden="true" />
-              <span>编辑器</span>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              type="button"
-              class="latex-icon-button"
-              aria-label="导出项目压缩包"
-              title="导出项目"
-              :disabled="building"
-              @click="exportProject"
-            >
-              <Download :size="15" aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              type="button"
-              class="latex-icon-button"
-              aria-label="插入图片"
-              title="插入图片"
-              :disabled="building || imageActionBusy || !project"
-              @click="chooseImageToInsert"
-            >
-              <LoaderCircle
-                v-if="imageActionBusy"
-                :size="15"
-                class="spin"
-                aria-hidden="true"
-              />
-              <ImagePlus v-else :size="15" aria-hidden="true" />
-            </Button>
-
-            <div class="toolbar-spacer"></div>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              type="button"
-              class="latex-tool-button"
-              :disabled="!dirty || saving"
-              title="保存 (Ctrl+S)"
-              @click="saveCurrent()"
-            >
-              <LoaderCircle v-if="saving" :size="14" class="spin" aria-hidden="true" />
-              <Save v-else :size="14" aria-hidden="true" />
-              <span>保存</span>
-            </Button>
-            <Button
-              size="sm"
-              type="button"
-              class="latex-compile-button"
-              :class="{ dangerous: building }"
-              :title="building ? '停止编译' : '编译 (Ctrl+Enter)'"
-              @click="building ? cancelBuild() : compileProject()"
-            >
-              <Square v-if="building" :size="13" fill="currentColor" aria-hidden="true" />
-              <Play v-else :size="14" fill="currentColor" aria-hidden="true" />
-              <span>{{ building ? "停止" : "编译" }}</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              type="button"
-              class="latex-icon-button"
-              :class="{ active: offline }"
-              :aria-pressed="offline"
-              :aria-label="offline ? '关闭离线编译' : '启用离线编译'"
-              :title="offline ? '离线编译：仅使用已缓存宏包' : '在线编译：自动缓存缺失宏包'"
-              @click="toggleOffline"
-            >
-              <WifiOff v-if="offline" :size="15" aria-hidden="true" />
-              <Wifi v-else :size="15" aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              type="button"
-              class="latex-icon-button"
-              aria-label="同步到 PDF"
-              title="同步到 PDF (Ctrl+Shift+L)"
-              :disabled="building || !previewPath || !activeFilePath"
-              @click="forwardSync"
-            >
-              <Crosshair :size="15" aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              type="button"
-              class="latex-icon-button"
-              :class="{ active: diagnosticsOpen }"
-              :aria-pressed="diagnosticsOpen"
-              aria-label="切换编译诊断"
-              title="编译诊断"
-              @click="toggleDiagnostics()"
-            >
-              <ListChecks :size="15" aria-hidden="true" />
-              <span
-                v-if="errorCount + warningCount"
-                class="diagnostic-count"
-                :class="{ error: errorCount }"
-              >
-                {{ errorCount + warningCount }}
-              </span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              type="button"
-              class="latex-icon-button"
-              aria-label="关闭编辑器"
-              title="关闭编辑器"
-              @click="closePane('editor')"
-            >
-              <X :size="15" aria-hidden="true" />
-            </Button>
-          </header>
-
-          <div
-            v-if="externalDropActive"
-            class="external-drop-overlay"
-            role="status"
-            aria-live="polite"
-          >
-            <ImagePlus :size="25" aria-hidden="true" />
-            <span>释放以插入图片</span>
-          </div>
-
-          <div class="latex-editor-body">
-            <LatexFileTree
-              v-if="project"
-              :project-id="project.id"
-              :nodes="project.files"
-              :selected-path="selectedTreePath"
-              :main-file="project.mainFile"
-              :before-change="saveCurrent"
-              @open="handleTreeOpen"
-              @changed="handleTreeChanged"
-              @error="handleTreeError"
-              @drop-files="handleTreeFileDrop"
-            />
-            <div
-              class="code-area"
-              @dragenter.capture="handleEditorDragOver"
-              @dragover.capture="handleEditorDragOver"
-              @dragleave.capture="handleEditorDragLeave"
-              @drop.capture="handleEditorDrop"
-            >
-              <div v-if="editorLoading" class="editor-state">
-                <LoaderCircle :size="22" class="spin" aria-hidden="true" />
-                正在读取文件
-              </div>
-              <div
-                v-else-if="!activeFilePath && !activeAssetPath"
-                class="editor-state"
-              >
-                从左侧文件树选择一个文件开始编辑
-              </div>
-              <LatexEditor
-                v-else-if="activeFilePath"
-                v-show="!activeAssetPath"
-                ref="editorRef"
-                v-model="editorContent"
-                :file-path="activeFilePath"
-                :completion-context="completionContext"
-                @paste-image="handleEditorImagePaste"
-                @drop-assets="handleEditorAssetDrop"
-                @drop-files="handleEditorFileDrop"
-                @drop-hover="externalDropActive = $event"
-                @sync-line="forwardSync"
-              />
-              <LatexAssetPreview
-                v-if="activeAssetPath && project"
-                :key="`${project.id}:${activeAssetPath}`"
-                :project-id="project.id"
-                :path="activeAssetPath"
-                @insert-image="insertImageFromPreview"
-              />
-            </div>
-          </div>
-
+        ref="windowWorkspace"
+        :windows="latexWindows"
+        :hidden-ids="
+          compact
+            ? [...hiddenPaneIds.filter((id) => id !== 'editor'), 'chat']
+            : hiddenPaneIds
+        "
+        @update:hidden-ids="hiddenPaneIds = $event"
+        :key="project?.id"
+        :storage-key="'scibento.latexWindowLayout.' + project?.id"
+        default-active="editor"
+        :compact-breakpoint="718"
+      >
+        <template #editor>
           <section
-            v-if="diagnosticsOpen"
-            class="diagnostics-panel"
-            :class="{ 'fix-open': compileFixOpen }"
-            aria-label="编译诊断"
+            @contextmenu="lineMenu"
+            class="latex-editor-window"
+            aria-label="LaTeX 编辑器"
           >
-            <header class="diagnostics-header">
-              <div class="diagnostic-tabs" role="tablist" aria-label="诊断视图">
-                <button
-                  type="button"
-                  role="tab"
-                  :aria-selected="diagnosticTab === 'problems'"
-                  :class="{ active: diagnosticTab === 'problems' }"
-                  @click="diagnosticTab = 'problems'"
+            <header class="latex-toolbar">
+              <FileCode2 :size="16" style="color: var(--focus)" />
+              <strong class="chapter" :title="selectedTreePath">{{
+                selectedTreePath.split("/").pop()
+              }}</strong>
+              <div class="toolbar-spacer" />
+              <button
+                class="latex-icon-button"
+                title="同步到 PDF"
+                :disabled="!previewPath || building"
+                @click="forwardSync()"
+              >
+                <ScanText :size="16" />
+              </button>
+              <button
+                v-if="!hiddenPaneIds.includes('preview')"
+                class="latex-icon-button"
+                title="收起 PDF"
+                @click="closePane('preview')"
+              >
+                <PanelRight :size="16" />
+              </button>
+              <button
+                v-if="errorCount + warningCount"
+                class="latex-icon-button"
+                title="编译诊断"
+                @click="toggleDiagnostics()"
+              >
+                <ListChecks :size="16" />{{ errorCount + warningCount }}
+              </button>
+              <button
+                v-if="hiddenPaneIds.includes('preview')"
+                title="显示 PDF"
+                class="latex-icon-button"
+                @click="openPane('preview')"
+              >
+                <PanelRight :size="16" />
+              </button>
+              <Button
+                size="sm"
+                type="button"
+                class="latex-compile-button"
+                :class="{
+                  dangerous: building,
+                  fallback: !hiddenPaneIds.includes('preview'),
+                }"
+                :title="
+                  building ? '停止编译' : `编译 (${shortcutModifier}+Enter)`
+                "
+                @click="building ? cancelBuild() : compileProject()"
+              >
+                <Square
+                  v-if="building"
+                  :size="13"
+                  fill="currentColor"
+                  aria-hidden="true"
+                />
+                <Play
+                  v-else
+                  :size="14"
+                  fill="currentColor"
+                  aria-hidden="true"
+                />
+                <span>{{ building ? "停止" : "编译" }}</span>
+              </Button>
+
+              <details ref="tools" class="paper-tools">
+                <summary class="latex-icon-button" title="编辑工具">
+                  <Ellipsis :size="17" />
+                </summary>
+                <div
+                  @click="
+                    ($event.target as Element).closest('button') &&
+                    tools &&
+                    (tools.open = false)
+                  "
                 >
-                  <ListChecks :size="14" aria-hidden="true" />
-                  问题
-                  <span v-if="diagnostics.length">{{ diagnostics.length }}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  :aria-selected="diagnosticTab === 'log'"
-                  :class="{ active: diagnosticTab === 'log' }"
-                  @click="diagnosticTab = 'log'"
-                >
-                  <ScrollText :size="14" aria-hidden="true" />
-                  原始日志
-                </button>
-              </div>
-              <div class="diagnostics-actions">
-                <button
-                  v-if="canRequestCompileFix || compileFixOpen"
-                  type="button"
-                  class="compile-fix-trigger"
-                  :disabled="building || compileFixLoading"
-                  @click="requestCompileFix"
-                >
-                  <LoaderCircle
-                    v-if="compileFixLoading && !compileFixProposal"
-                    :size="13"
-                    class="spin"
-                    aria-hidden="true"
-                  />
-                  <Sparkles v-else :size="13" aria-hidden="true" />
-                  Codex 修复
-                </button>
-                <button
-                  type="button"
-                  class="panel-close"
-                  aria-label="关闭诊断"
-                  title="关闭"
-                  @click="diagnosticsOpen = false; closeCompileFix()"
-                >
-                  <X :size="14" />
-                </button>
-              </div>
+                  <button @click="emitWorkspace('create')">新建论文</button>
+                  <button @click="emitWorkspace('browse')">打开论文</button>
+                  <button @click="showHistory">保存章节版本</button>
+                  <label v-if="project"
+                    >主文件<select
+                      aria-label="主文件"
+                      :value="project.mainFile"
+                      @change="selectMain"
+                    >
+                      <option
+                        v-for="file in texFiles(project.files)"
+                        :key="file"
+                      >
+                        {{ file }}
+                      </option>
+                    </select></label
+                  >
+                  <button
+                    :disabled="building || imageActionBusy"
+                    @click="chooseImageToInsert"
+                  >
+                    插入图片
+                  </button>
+                  <button
+                    :disabled="building || !previewPath"
+                    @click="forwardSync()"
+                  >
+                    同步到 PDF　{{ shortcutModifier }}⇧L
+                  </button>
+                  <button @click="toggleDiagnostics()">编译诊断与日志</button>
+                  <button :aria-pressed="offline" @click="toggleOffline()">
+                    {{ offline ? "✓ " : "" }}仅使用离线宏包
+                  </button>
+                  <button :disabled="building" @click="exportProject()">
+                    导出项目压缩包
+                  </button>
+
+                  <button
+                    @click="reloadFromDisk"
+                    :disabled="saving || !activeFilePath"
+                  >
+                    重新载入文件
+                  </button>
+                  <button @click="returnToProjects">论文列表</button>
+                </div>
+              </details>
             </header>
 
-            <section
-              v-if="compileFixOpen"
-              class="compile-fix-panel"
-              aria-label="Codex 编译修复"
+            <div
+              v-if="externalDropActive"
+              class="external-drop-overlay"
+              role="status"
+              aria-live="polite"
             >
-              <div v-if="compileFixLoading && !compileFixProposal" class="compile-fix-state">
-                <LoaderCircle :size="16" class="spin" aria-hidden="true" />
-                正在分析编译错误和项目源码
-              </div>
-              <p v-else-if="compileFixError" class="compile-fix-error" role="alert">
-                <CircleAlert :size="15" aria-hidden="true" />
-                <span>{{ compileFixError }}</span>
-              </p>
-              <template v-else-if="compileFixProposal">
-                <header class="compile-fix-summary">
-                  <Sparkles :size="14" aria-hidden="true" />
-                  <span>{{ compileFixProposal.summary }}</span>
-                </header>
-                <div class="compile-fix-edits">
-                  <article
-                    v-for="(edit, index) in compileFixProposal.edits"
-                    :key="`${edit.path}-${edit.startLine}-${index}`"
-                  >
-                    <header>
-                      <code>{{ edit.path }}</code>
-                      <span>
-                        第 {{ edit.startLine
-                        }}<template v-if="edit.endLine > edit.startLine">
-                          -{{ edit.endLine }}</template
-                        >
-                        行
-                      </span>
-                    </header>
-                    <textarea
-                      v-model="edit.replacement"
-                      rows="4"
-                      spellcheck="false"
-                      :aria-label="`${edit.path} 修改内容`"
-                    ></textarea>
-                  </article>
+              <ImagePlus :size="25" aria-hidden="true" />
+              <span>释放以插入图片</span>
+            </div>
+
+            <div v-if="saveError" role="alert" class="save-error">
+              {{ saveError }} <button @click="reloadFromDisk">重新载入</button>
+            </div>
+            <div class="latex-editor-body single">
+              <div
+                class="code-area"
+                @dragenter.capture="handleEditorDragOver"
+                @dragover.capture="handleEditorDragOver"
+                @dragleave.capture="handleEditorDragLeave"
+                @drop.capture="handleEditorDrop"
+              >
+                <div v-if="editorLoading" class="editor-state">
+                  <LoaderCircle :size="22" class="spin" aria-hidden="true" />
+                  正在读取文件
                 </div>
-                <footer class="compile-fix-actions">
+                <div
+                  v-else-if="!activeFilePath && !activeAssetPath"
+                  class="editor-state"
+                >
+                  从左侧文件树选择一个文件开始编辑
+                </div>
+                <LatexEditor
+                  @line="currentLine = $event"
+                  v-else-if="activeFilePath"
+                  v-show="!activeAssetPath"
+                  ref="editorRef"
+                  v-model="editorContent"
+                  :file-path="activeFilePath"
+                  :project-key="project?.id"
+                  :completion-context="completionContext"
+                  @paste-image="handleEditorImagePaste"
+                  @drop-assets="handleEditorAssetDrop"
+                  @drop-files="handleEditorFileDrop"
+                  @drop-hover="externalDropActive = $event"
+                  @sync-line="forwardSync"
+                />
+                <LatexAssetPreview
+                  v-if="activeAssetPath && project"
+                  :key="`${project.id}:${activeAssetPath}`"
+                  :project-id="project.id"
+                  :path="activeAssetPath"
+                  @insert-image="insertImageFromPreview"
+                />
+              </div>
+            </div>
+
+            <section
+              v-if="diagnosticsOpen"
+              class="diagnostics-panel"
+              :class="{ 'fix-open': compileFixOpen }"
+              aria-label="编译诊断"
+            >
+              <header class="diagnostics-header">
+                <div
+                  class="diagnostic-tabs"
+                  role="tablist"
+                  aria-label="诊断视图"
+                >
                   <button
                     type="button"
-                    :disabled="compileFixLoading"
-                    @click="closeCompileFix"
+                    role="tab"
+                    :aria-selected="diagnosticTab === 'problems'"
+                    :class="{ active: diagnosticTab === 'problems' }"
+                    @click="diagnosticTab = 'problems'"
                   >
-                    放弃
+                    <ListChecks :size="14" aria-hidden="true" />
+                    问题
+                    <span v-if="diagnostics.length">{{
+                      diagnostics.length
+                    }}</span>
                   </button>
                   <button
                     type="button"
-                    class="primary"
-                    :disabled="compileFixLoading"
-                    @click="applyCompileFix"
+                    role="tab"
+                    :aria-selected="diagnosticTab === 'log'"
+                    :class="{ active: diagnosticTab === 'log' }"
+                    @click="diagnosticTab = 'log'"
+                  >
+                    <ScrollText :size="14" aria-hidden="true" />
+                    原始日志
+                  </button>
+                </div>
+                <div class="diagnostics-actions">
+                  <button
+                    v-if="canRequestCompileFix || compileFixOpen"
+                    type="button"
+                    class="compile-fix-trigger"
+                    :disabled="building || compileFixLoading"
+                    @click="requestCompileFix"
                   >
                     <LoaderCircle
-                      v-if="compileFixLoading"
-                      :size="14"
+                      v-if="compileFixLoading && !compileFixProposal"
+                      :size="13"
                       class="spin"
                       aria-hidden="true"
                     />
-                    <Check v-else :size="14" aria-hidden="true" />
-                    应用并重新编译
+                    <Sparkles v-else :size="13" aria-hidden="true" />
+                    Agent 修复
                   </button>
-                </footer>
-              </template>
+                  <button
+                    type="button"
+                    class="panel-close"
+                    aria-label="关闭诊断"
+                    title="关闭"
+                    @click="
+                      diagnosticsOpen = false;
+                      closeCompileFix();
+                    "
+                  >
+                    <X :size="14" />
+                  </button>
+                </div>
+              </header>
+
+              <section
+                v-if="compileFixOpen"
+                class="compile-fix-panel"
+                aria-label="Agent 编译修复"
+              >
+                <div
+                  v-if="compileFixLoading && !compileFixProposal"
+                  class="compile-fix-state"
+                >
+                  <LoaderCircle :size="16" class="spin" aria-hidden="true" />
+                  正在分析编译错误和项目源码
+                </div>
+                <p
+                  v-else-if="compileFixError"
+                  class="compile-fix-error"
+                  role="alert"
+                >
+                  <CircleAlert :size="15" aria-hidden="true" />
+                  <span>{{ compileFixError }}</span>
+                </p>
+                <template v-else-if="compileFixProposal">
+                  <header class="compile-fix-summary">
+                    <Sparkles :size="14" aria-hidden="true" />
+                    <span>{{ compileFixProposal.summary }}</span>
+                  </header>
+                  <div class="compile-fix-edits">
+                    <article
+                      v-for="(edit, index) in compileFixProposal.edits"
+                      :key="`${edit.path}-${edit.startLine}-${index}`"
+                    >
+                      <header>
+                        <code>{{ edit.path }}</code>
+                        <span>
+                          第 {{ edit.startLine
+                          }}<template v-if="edit.endLine > edit.startLine">
+                            -{{ edit.endLine }}</template
+                          >
+                          行
+                        </span>
+                      </header>
+                      <textarea
+                        v-model="edit.replacement"
+                        rows="4"
+                        spellcheck="false"
+                        :aria-label="`${edit.path} 修改内容`"
+                      ></textarea>
+                    </article>
+                  </div>
+                  <footer class="compile-fix-actions">
+                    <button
+                      type="button"
+                      :disabled="compileFixLoading"
+                      @click="closeCompileFix"
+                    >
+                      放弃
+                    </button>
+                    <button
+                      type="button"
+                      class="primary"
+                      :disabled="compileFixLoading"
+                      @click="applyCompileFix"
+                    >
+                      <LoaderCircle
+                        v-if="compileFixLoading"
+                        :size="14"
+                        class="spin"
+                        aria-hidden="true"
+                      />
+                      <Check v-else :size="14" aria-hidden="true" />
+                      应用并重新编译
+                    </button>
+                  </footer>
+                </template>
+              </section>
+
+              <div v-if="diagnosticTab === 'problems'" class="diagnostics-list">
+                <button
+                  v-for="(item, index) in diagnostics"
+                  :key="`${item.severity}-${item.file}-${item.line}-${index}`"
+                  type="button"
+                  class="diagnostic-row"
+                  :class="item.severity"
+                  :title="`${item.file ?? item.severity}${item.line ? `:${item.line}` : ''} ${item.message}`"
+                  @click="openDiagnostic(item)"
+                >
+                  <CircleAlert
+                    v-if="item.severity === 'error'"
+                    :size="14"
+                    aria-hidden="true"
+                  />
+                  <TriangleAlert v-else :size="14" aria-hidden="true" />
+                  <span class="diagnostic-location">
+                    {{
+                      item.file
+                        ? `${item.file}${item.line ? `:${item.line}` : ""}`
+                        : item.severity
+                    }}
+                  </span>
+                  <span class="diagnostic-message">{{ item.message }}</span>
+                </button>
+                <p v-if="!diagnostics.length" class="diagnostics-empty">
+                  暂无错误或警告
+                </p>
+              </div>
+
+              <pre v-else class="build-log">{{
+                buildLog.length ? buildLog.join("\n") : "暂无编译日志"
+              }}</pre>
             </section>
 
-            <div v-if="diagnosticTab === 'problems'" class="diagnostics-list">
-              <button
-                v-for="(item, index) in diagnostics"
-                :key="`${item.severity}-${item.file}-${item.line}-${index}`"
-                type="button"
-                class="diagnostic-row"
-                :class="item.severity"
-                :title="`${item.file ?? item.severity}${item.line ? `:${item.line}` : ''} ${item.message}`"
-                @click="openDiagnostic(item)"
+            <footer class="latex-statusbar">
+              <span class="active-path" :title="project?.mainFile">
+                主文件　{{ project?.mainFile }}
+              </span>
+              <span>{{ wordCount }} 字</span
+              ><span
+                v-if="activeFilePath"
+                class="save-state"
+                :class="{ dirty }"
               >
-                <CircleAlert
-                  v-if="item.severity === 'error'"
-                  :size="14"
+                {{ saving ? "保存中…" : dirty ? "未保存" : "已保存" }}
+              </span>
+              <span class="toolbar-spacer"></span>
+              <span
+                class="build-status"
+                :title="statusMessage"
+                :class="statusKind"
+                >{{ statusMessage }}</span
+              >
+            </footer>
+          </section>
+        </template>
+
+        <template #preview>
+          <LatexPreviewPane
+            ref="previewRef"
+            :project-id="project?.id ?? null"
+            :has-preview="Boolean(previewPath)"
+            :revision="previewRevision"
+            :building="building"
+            :permission-mode="permissionMode"
+            :before-edit="beforePreviewEdit"
+            @locate-source="locateSourceFromPreview"
+            @apply-edit="applyPreviewEdit"
+            @sync-error="handlePreviewSyncError"
+            @close="closePane('preview')"
+          >
+            <template #drag-handle>
+              <Button
+                size="sm"
+                type="button"
+                class="latex-compile-button"
+                :class="{ dangerous: building }"
+                :title="
+                  building ? '停止编译' : `编译 (${shortcutModifier}+Enter)`
+                "
+                @click="building ? cancelBuild() : compileProject()"
+              >
+                <Square
+                  v-if="building"
+                  :size="13"
+                  fill="currentColor"
                   aria-hidden="true"
                 />
-                <TriangleAlert v-else :size="14" aria-hidden="true" />
-                <span class="diagnostic-location">
-                  {{ item.file ? `${item.file}${item.line ? `:${item.line}` : ""}` : item.severity }}
-                </span>
-                <span class="diagnostic-message">{{ item.message }}</span>
-              </button>
-              <p v-if="!diagnostics.length" class="diagnostics-empty">
-                暂无错误或警告
-              </p>
-            </div>
+                <Play
+                  v-else
+                  :size="14"
+                  fill="currentColor"
+                  aria-hidden="true"
+                />
+                <span>{{ building ? "停止" : "编译" }}</span>
+              </Button>
+            </template>
+          </LatexPreviewPane>
+        </template>
 
-            <pre v-else class="build-log">{{ buildLog.length ? buildLog.join("\n") : "暂无编译日志" }}</pre>
-          </section>
-
-          <footer class="latex-statusbar">
-            <span class="active-path" :title="selectedTreePath">
-              {{ selectedTreePath || "未选择文件" }}
-            </span>
-            <span v-if="activeFilePath" class="save-state" :class="{ dirty }">
-              {{ saving ? "保存中…" : dirty ? "未保存" : "已保存" }}
-            </span>
-            <span class="toolbar-spacer"></span>
-            <span class="build-status" :class="statusKind">{{ statusMessage }}</span>
-          </footer>
-        </section>
-      </template>
-
-      <template #preview>
-        <LatexPreviewPane
-          ref="previewRef"
-          :project-id="project?.id ?? null"
-          :has-preview="Boolean(previewPath)"
-          :revision="previewRevision"
-          :building="building"
-          :permission-mode="permissionMode"
-          :before-edit="beforePreviewEdit"
-          @locate-source="locateSourceFromPreview"
-          @apply-edit="applyPreviewEdit"
-          @sync-error="handlePreviewSyncError"
-          @close="closePane('preview')"
-        >
-          <template #drag-handle>
-            <WorkspaceDragHandle window-id="preview" label="移动编译预览窗口" />
-          </template>
-        </LatexPreviewPane>
-      </template>
-
-      <template #chat>
-        <LatexChatPane
-          ref="chatPane"
-          v-model:input="chatInput"
-          :project-name="project?.name ?? '论文项目'"
-          :messages="chatMessages"
-          :running="chatRunning"
-          @send="sendChat"
-          @close="closePane('chat')"
-        >
-          <template #drag-handle>
-            <WorkspaceDragHandle window-id="chat" label="移动论文写作对话窗口" />
-          </template>
-        </LatexChatPane>
-      </template>
-    </WindowWorkspace>
+        <template #chat>
+          <LatexChatPane
+            ref="chatPane"
+            v-model:input="chatInput"
+            :project-name="project?.name ?? '论文项目'"
+            :messages="chatMessages"
+            :running="chatRunning"
+            :status-text="chatStatusText"
+            @send="sendChat"
+            @reset="resetChat"
+            @close="closePane('chat')"
+          >
+            <template #drag-handle>
+              <WorkspaceDragHandle
+                window-id="chat"
+                label="移动论文写作对话窗口"
+              />
+            </template>
+          </LatexChatPane>
+        </template>
+      </WindowWorkspace>
     </template>
   </div>
 </template>
@@ -2090,70 +2551,19 @@ onBeforeUnmount(() => {
 <style scoped>
 .latex-workspace {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #181818;
+  background: var(--bg);
 }
 
 .latex-workspace > :deep(.window-workspace) {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
-}
-
-.latex-workspace-bar {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex: none;
-  min-width: 0;
-  height: 40px;
-  padding: 0 9px;
-  border-bottom: 1px solid #303030;
-  background: #202020;
-}
-
-.closed-pane-buttons {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  margin-left: 8px;
-  padding-left: 10px;
-  border-left: 1px solid #353535;
-}
-
-.open-pane-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid #46578b;
-  border-radius: 7px;
-  background: #273350;
-  color: #bdcaf1;
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 560;
-}
-
-.open-pane-button:hover {
-  background: #33456f;
-  color: #fff;
-}
-
-.pane-toolbar-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  color: #9eb1ec;
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .latex-editor-window {
@@ -2165,8 +2575,8 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #181818;
-  color: #e5e5e5;
+  background: var(--bg);
+  color: var(--text);
   container-type: inline-size;
 }
 
@@ -2180,69 +2590,8 @@ onBeforeUnmount(() => {
   min-width: 0;
   height: 46px;
   padding: 0 9px 0 7px;
-  border-bottom: 1px solid #303030;
-  background: #222;
-}
-
-.project-back-button {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  height: 30px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: #a9a9a9;
-  cursor: pointer;
-  font-size: 11px;
-}
-
-.project-back-button:hover:not(:disabled) {
-  background: #343434;
-  color: #f1f1f1;
-}
-
-.project-back-button:disabled {
-  opacity: 0.4;
-  cursor: wait;
-}
-
-.project-context {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex: 0 1 190px;
-  min-width: 0;
-  color: #a8b9f6;
-}
-
-.project-context > svg {
-  flex: none;
-}
-
-.project-context div {
-  display: grid;
-  min-width: 0;
-}
-
-.project-context strong,
-.project-context span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.project-context strong {
-  color: #e0e0e0;
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.project-context span {
-  color: #777;
-  font-size: 9px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--surface);
 }
 
 .toolbar-spacer {
@@ -2255,7 +2604,7 @@ onBeforeUnmount(() => {
   flex: none;
   border: 0;
   background: transparent;
-  color: #aaa;
+  color: var(--text-muted);
   box-shadow: none;
 }
 
@@ -2277,8 +2626,8 @@ onBeforeUnmount(() => {
 .latex-tool-button:hover:not(:disabled),
 .latex-icon-button:hover:not(:disabled),
 .latex-icon-button.active {
-  background: #343434;
-  color: #f1f1f1;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .latex-tool-button:disabled {
@@ -2289,7 +2638,7 @@ onBeforeUnmount(() => {
   flex: none;
   height: 30px;
   padding: 0 10px;
-  border: 1px solid #4e6ad0;
+  border: 1px solid var(--focus);
   border-radius: 7px;
   background: #3d5fc8;
   color: #fff;
@@ -2303,7 +2652,7 @@ onBeforeUnmount(() => {
 }
 
 .latex-compile-button.dangerous {
-  border-color: #8e4b45;
+  border-color: var(--app-border-strong);
   background: #5c3330;
 }
 
@@ -2341,13 +2690,13 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #999;
+  color: var(--text-subtle);
   cursor: pointer;
 }
 
 .panel-close:hover {
-  background: #3a3a3a;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .latex-editor-body {
@@ -2366,7 +2715,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #181818;
+  background: var(--bg);
 }
 
 .code-area > * {
@@ -2380,7 +2729,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: #858585;
+  color: var(--text-subtle);
   font-size: 12px;
 }
 
@@ -2392,9 +2741,9 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  border: 1px solid #6a82c7;
+  border: 1px solid var(--focus);
   background: rgb(25 29 40 / 88%);
-  color: #dce5ff;
+  color: var(--focus);
   font-size: 13px;
   font-weight: 600;
   pointer-events: none;
@@ -2406,8 +2755,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 174px;
   min-height: 0;
-  border-top: 1px solid #383838;
-  background: #1d1d1d;
+  border-top: 1px solid var(--app-border-strong);
+  background: var(--surface);
 }
 
 .diagnostics-panel.fix-open {
@@ -2421,7 +2770,7 @@ onBeforeUnmount(() => {
   flex: none;
   height: 34px;
   padding: 0 6px 0 8px;
-  border-bottom: 1px solid #323232;
+  border-bottom: 1px solid var(--app-border);
 }
 
 .diagnostics-actions {
@@ -2436,18 +2785,18 @@ onBeforeUnmount(() => {
   gap: 5px;
   height: 26px;
   padding: 0 8px;
-  border: 1px solid #4c5f9a;
+  border: 1px solid var(--focus);
   border-radius: 6px;
-  background: #293657;
-  color: #bdcbf5;
+  background: var(--tint);
+  color: var(--focus);
   cursor: pointer;
   font-size: 10px;
   font-weight: 600;
 }
 
 .compile-fix-trigger:hover:not(:disabled) {
-  background: #33456f;
-  color: #fff;
+  background: var(--tint);
+  color: var(--text);
 }
 
 .compile-fix-trigger:disabled {
@@ -2462,8 +2811,8 @@ onBeforeUnmount(() => {
   max-height: 275px;
   padding: 10px;
   overflow: auto;
-  border-bottom: 1px solid #343742;
-  background: #1b1d23;
+  border-bottom: 1px solid var(--app-border-strong);
+  background: var(--bg);
 }
 
 .compile-fix-state {
@@ -2471,7 +2820,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   padding: 12px 4px;
-  color: #9eaee0;
+  color: var(--focus);
   font-size: 11px;
 }
 
@@ -2481,10 +2830,10 @@ onBeforeUnmount(() => {
   gap: 7px;
   margin: 0;
   padding: 8px 9px;
-  border: 1px solid #593c3c;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
-  background: #2c2020;
-  color: #efaaa3;
+  background: var(--latex-error-bg);
+  color: var(--latex-error);
   font-size: 11px;
   line-height: 1.5;
 }
@@ -2493,7 +2842,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  color: #bdcbf5;
+  color: var(--focus);
   font-size: 11px;
   line-height: 1.5;
 }
@@ -2518,13 +2867,13 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  color: #7f8492;
+  color: var(--text-subtle);
   font-size: 10px;
 }
 
 .compile-fix-edits code {
   overflow: hidden;
-  color: #aebff2;
+  color: var(--focus);
   font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2536,18 +2885,18 @@ onBeforeUnmount(() => {
   min-height: 76px;
   padding: 7px 8px;
   resize: vertical;
-  border: 1px solid #393d49;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
   outline: 0;
-  background: #16181d;
-  color: #e1e1e1;
+  background: var(--bg);
+  color: var(--text);
   font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   font-size: 11px;
   line-height: 1.5;
 }
 
 .compile-fix-edits textarea:focus {
-  border-color: #5a72b8;
+  border-color: var(--focus);
   box-shadow: 0 0 0 2px rgb(84 108 178 / 16%);
 }
 
@@ -2563,23 +2912,23 @@ onBeforeUnmount(() => {
   gap: 5px;
   height: 30px;
   padding: 0 10px;
-  border: 1px solid #40434d;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
-  background: #292b32;
-  color: #c7c7c7;
+  background: var(--surface-strong);
+  color: var(--text-muted);
   cursor: pointer;
   font-size: 11px;
 }
 
 .compile-fix-actions button:hover:not(:disabled) {
-  background: #343740;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .compile-fix-actions button.primary {
-  border-color: #526eb8;
-  background: #36508d;
-  color: #f5f7ff;
+  border-color: var(--focus);
+  background: var(--brand);
+  color: #fff;
 }
 
 .compile-fix-actions button:disabled {
@@ -2603,20 +2952,20 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #888;
+  color: var(--text-subtle);
   cursor: pointer;
   font-size: 11px;
 }
 
 .diagnostic-tabs button.active {
-  background: #303030;
-  color: #e5e5e5;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .diagnostic-tabs button span {
   padding: 1px 4px;
   border-radius: 999px;
-  background: #404040;
+  background: var(--surface-hover);
   font-size: 9px;
 }
 
@@ -2642,7 +2991,7 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #c8c8c8;
+  color: var(--text-muted);
   cursor: pointer;
   font-size: 11px;
   line-height: 1.45;
@@ -2650,20 +2999,20 @@ onBeforeUnmount(() => {
 }
 
 .diagnostic-row:hover {
-  background: #2c2c2c;
+  background: var(--surface-hover);
 }
 
 .diagnostic-row.error {
-  color: #efaaa3;
+  color: var(--latex-error);
 }
 
 .diagnostic-row.warning {
-  color: #ddbe83;
+  color: var(--latex-warning);
 }
 
 .diagnostic-location {
   overflow: hidden;
-  color: #9da8cf;
+  color: var(--focus);
   font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   font-size: 10px;
   text-overflow: ellipsis;
@@ -2678,14 +3027,14 @@ onBeforeUnmount(() => {
 
 .diagnostics-empty {
   margin: 22px 0;
-  color: #7d7d7d;
+  color: var(--text-subtle);
   font-size: 11px;
   text-align: center;
 }
 
 .build-log {
   padding: 9px 11px 14px;
-  color: #aeb9df;
+  color: var(--focus);
   font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   font-size: 10px;
   line-height: 1.5;
@@ -2701,9 +3050,9 @@ onBeforeUnmount(() => {
   flex: none;
   height: 25px;
   padding: 0 9px;
-  border-top: 1px solid #2c2c2c;
-  background: #202020;
-  color: #7f7f7f;
+  border-top: 1px solid var(--app-border);
+  background: var(--surface);
+  color: var(--text-subtle);
   font-size: 10px;
 }
 
@@ -2716,11 +3065,11 @@ onBeforeUnmount(() => {
 
 .save-state {
   flex: none;
-  color: #6fa38f;
+  color: var(--latex-success);
 }
 
 .save-state.dirty {
-  color: #d3a55f;
+  color: var(--latex-warning);
 }
 
 .build-status {
@@ -2732,15 +3081,15 @@ onBeforeUnmount(() => {
 }
 
 .build-status.success {
-  color: #75b89f;
+  color: var(--latex-success);
 }
 
 .build-status.error {
-  color: #e8968f;
+  color: var(--latex-error);
 }
 
 .build-status.working {
-  color: #a8b9f6;
+  color: var(--focus);
 }
 
 .spin {
@@ -2754,21 +3103,12 @@ onBeforeUnmount(() => {
 }
 
 @container (max-width: 590px) {
-  .latex-tool-button span,
-  .project-context {
-    display: none;
-  }
-
   .latex-editor-body {
     grid-template-columns: 222px minmax(0, 1fr);
   }
 }
 
 @container (max-width: 460px) {
-  .project-back-button span {
-    display: none;
-  }
-
   .latex-editor-body {
     grid-template-columns: 194px minmax(0, 1fr);
   }
@@ -2778,5 +3118,113 @@ onBeforeUnmount(() => {
   .spin {
     animation-duration: 0.01ms !important;
   }
+}
+.latex-editor-body.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.chapter {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+.paper-tools summary {
+  display: none !important;
+}
+.latex-toolbar .latex-icon-button:hover {
+  color: var(--focus);
+}
+.latex-compile-button:not(.dangerous) {
+  background: var(--brand);
+}
+.paper-tools summary {
+  list-style: none;
+  cursor: pointer;
+}
+.paper-tools summary::-webkit-details-marker {
+  display: none;
+}
+.paper-tools > div {
+  position: absolute;
+  top: 40px;
+  right: 6px;
+  max-height: 55vh;
+  overflow: auto;
+  width: min(235px, 95%);
+  background: var(--surface, #222);
+  color: var(--text);
+  border: 1px solid var(--app-border);
+  box-shadow: 0 6px 22px #0003;
+  border-radius: 12px;
+  padding: 6px;
+}
+.paper-tools button,
+.paper-tools label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  font-size: 13px;
+  padding: 8px 12px;
+  border-radius: 7px;
+}
+.paper-tools button:hover {
+  background: var(--tint);
+}
+.paper-tools select {
+  max-width: 65%;
+  color: inherit;
+  background: transparent;
+}
+.latex-toolbar .latex-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.save-error {
+  padding: 9px 12px;
+  font-size: 12px;
+  background: #663527;
+  color: #fff;
+}
+.save-error button {
+  text-decoration: underline;
+}
+.latex-toolbar .fallback {
+  display: none;
+}
+:deep(.window-workspace.compact) .latex-toolbar .fallback {
+  display: inline-flex;
+}
+.latex-toolbar button,
+.paper-tools button {
+  cursor: pointer;
+}
+.paper-tools button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+</style>
+
+<style>
+/* Dialogs and context menus can be teleported outside the workspace. */
+:root {
+  --latex-error: #efaaa3;
+  --latex-success: #91cdaa;
+  --latex-warning: #e6c688;
+  --latex-number: #eda982;
+  --latex-tag: #d9b0ef;
+  --latex-error-bg: #362426;
+}
+
+:root[data-theme="light"] {
+  --latex-error: #b52c28;
+  --latex-success: #186a49;
+  --latex-warning: #865607;
+  --latex-number: #a44214;
+  --latex-tag: #8036a0;
+  --latex-error-bg: #fff1ef;
 }
 </style>

@@ -56,7 +56,7 @@ defineExpose({ focusDraft });
 </script>
 
 <template>
-  <section class="presentation-comments" aria-label="评论、消息与 Codex">
+  <section class="presentation-comments" aria-label="评论、消息与 Agent">
     <header class="comments-header">
       <slot name="drag-handle" />
       <MessageSquarePlus :size="17" aria-hidden="true" />
@@ -75,14 +75,14 @@ defineExpose({ focusDraft });
         </template>
         <template v-else>
           <span>整份演示文稿</span>
-          <p class="no-selection">未选择元素也可以直接发送给 Codex</p>
+          <p class="no-selection">未选择元素也可以直接发送给 Agent</p>
         </template>
         <div class="comment-input">
           <textarea
             ref="draftInput"
             v-model="draft"
             rows="3"
-            :placeholder="selectedElement ? '描述希望 Codex 如何修改这个元素…' : '给 Codex 发送消息…'"
+            :placeholder="selectedElement ? '描述希望 Agent 如何修改这个元素…' : '给 Agent 发送消息…'"
             :disabled="running || proposalMarkdown !== null"
             @keydown.ctrl.enter.prevent="addComment"
             @keydown.meta.enter.prevent="addComment"
@@ -135,7 +135,7 @@ defineExpose({ focusDraft });
       <section v-if="running" class="codex-stream-box">
         <header>
           <LoaderCircle :size="14" class="spin" />
-          Codex 正在处理
+          Agent 正在处理
         </header>
         <pre>{{ streamText || "等待输出…" }}</pre>
       </section>
@@ -143,7 +143,7 @@ defineExpose({ focusDraft });
       <section v-else-if="streamText" class="codex-stream-box">
         <header>
           <Check :size="14" aria-hidden="true" />
-          Codex 回复
+          Agent 回复
         </header>
         <pre>{{ streamText }}</pre>
       </section>
@@ -180,7 +180,7 @@ defineExpose({ focusDraft });
       >
         <LoaderCircle v-if="running" :size="15" class="spin" />
         <Send v-else :size="15" />
-        {{ running ? "Codex 正在处理" : `发送给 Codex (${unresolved.length})` }}
+        {{ running ? "Agent 正在处理" : `发送给 Agent (${unresolved.length})` }}
       </button>
     </footer>
   </section>

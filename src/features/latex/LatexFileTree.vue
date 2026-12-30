@@ -1116,8 +1116,8 @@ onBeforeUnmount(() => {
   min-height: 0;
   outline: 0;
   overflow: hidden;
-  border-right: 1px solid #303030;
-  background: #1d1d1d;
+  border-right: 1px solid var(--app-border);
+  background: var(--surface);
 }
 
 .latex-file-tree:focus-visible {
@@ -1130,12 +1130,12 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 5px;
   padding: 0 5px 0 11px;
-  border-bottom: 1px solid #303030;
+  border-bottom: 1px solid var(--app-border);
 }
 
 .tree-header strong {
   overflow: hidden;
-  color: #a7a7a7;
+  color: var(--text-muted);
   font-size: 10px;
   font-weight: 650;
   text-overflow: ellipsis;
@@ -1155,13 +1155,13 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #858585;
+  color: var(--text-subtle);
   box-shadow: none;
 }
 
 .tree-tool:hover:not(:disabled) {
-  background: #303030;
-  color: #e4e4e4;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .tree-tool:disabled {
@@ -1173,7 +1173,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 3px;
   padding: 5px 5px 4px;
-  border-bottom: 1px solid #2b2b2b;
+  border-bottom: 1px solid var(--app-border);
 }
 
 .tree-search {
@@ -1184,14 +1184,14 @@ onBeforeUnmount(() => {
   min-width: 0;
   height: 26px;
   padding: 0 5px;
-  border: 1px solid #333;
+  border: 1px solid var(--app-border);
   border-radius: 5px;
-  background: #181818;
-  color: #707070;
+  background: var(--surface);
+  color: var(--text-subtle);
 }
 
 .tree-search:focus-within {
-  border-color: #5369a7;
+  border-color: var(--focus);
 }
 
 .tree-search input {
@@ -1200,7 +1200,7 @@ onBeforeUnmount(() => {
   border: 0;
   outline: 0;
   background: transparent;
-  color: #d6d6d6;
+  color: var(--text);
   font-size: 11px;
 }
 
@@ -1214,14 +1214,14 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #848484;
+  color: var(--text-subtle);
   cursor: pointer;
 }
 
 .tree-search button:hover,
 .clipboard-bar button:hover {
-  background: #303030;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .filter-tool {
@@ -1234,18 +1234,18 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #7e7e7e;
+  color: var(--text-subtle);
   cursor: pointer;
 }
 
 .filter-tool:hover:not(:disabled) {
-  background: #303030;
-  color: #ddd;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .filter-tool.active {
-  background: #29334d;
-  color: #b5c5f7;
+  background: var(--tint);
+  color: var(--focus);
 }
 
 .filter-tool:disabled {
@@ -1255,8 +1255,8 @@ onBeforeUnmount(() => {
 
 .entry-form {
   padding: 6px;
-  border-bottom: 1px solid #303030;
-  background: #222;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--surface);
 }
 
 .entry-input-row {
@@ -1269,11 +1269,11 @@ onBeforeUnmount(() => {
   min-width: 0;
   height: 27px;
   padding: 0 7px;
-  border: 1px solid #4a5d9c;
+  border: 1px solid var(--focus);
   border-radius: 6px;
   outline: 0;
-  background: #191919;
-  color: #e4e4e4;
+  background: var(--surface);
+  color: var(--text);
   font-size: 11px;
 }
 
@@ -1285,19 +1285,19 @@ onBeforeUnmount(() => {
   place-items: center;
   border: 0;
   border-radius: 5px;
-  background: #303030;
-  color: #bbb;
+  background: var(--surface-hover);
+  color: var(--text-muted);
   cursor: pointer;
 }
 
 .entry-input-row button:hover {
-  background: #3c3c3c;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .entry-error {
   margin: 5px 2px 0;
-  color: #e59b9b;
+  color: var(--latex-error);
   font-size: 10px;
   line-height: 1.35;
 }
@@ -1309,9 +1309,9 @@ onBeforeUnmount(() => {
   min-width: 0;
   height: 27px;
   padding: 0 6px 0 9px;
-  border-bottom: 1px solid #303030;
-  background: #232838;
-  color: #aebff0;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--tint);
+  color: var(--focus);
   font-size: 10px;
 }
 
@@ -1336,7 +1336,7 @@ onBeforeUnmount(() => {
 
 .tree-empty {
   margin: 16px 12px;
-  color: #777;
+  color: var(--text-subtle);
   font-size: 11px;
   text-align: center;
 }
@@ -1347,9 +1347,9 @@ onBeforeUnmount(() => {
   display: grid;
   width: 178px;
   padding: 5px;
-  border: 1px solid #42454f;
+  border: 1px solid var(--app-border-strong);
   border-radius: 8px;
-  background: #24252a;
+  background: var(--surface-strong);
   box-shadow: 0 12px 34px rgb(0 0 0 / 44%);
 }
 
@@ -1362,19 +1362,19 @@ onBeforeUnmount(() => {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #d0d0d0;
+  color: var(--text-muted);
   cursor: pointer;
   font-size: 12px;
   text-align: left;
 }
 
 .tree-context-menu button:hover:not(:disabled) {
-  background: #34373f;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .tree-context-menu button.danger {
-  color: #e5a0a0;
+  color: var(--latex-error);
 }
 
 .tree-context-menu button:disabled {
@@ -1386,7 +1386,7 @@ onBeforeUnmount(() => {
   display: block;
   height: 1px;
   margin: 4px 3px;
-  background: #393b42;
+  background: var(--surface-hover);
 }
 
 @media (prefers-reduced-motion: reduce) {

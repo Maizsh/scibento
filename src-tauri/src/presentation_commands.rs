@@ -13,7 +13,7 @@ use tauri_plugin_shell::{ShellExt, process::CommandEvent};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::codex_bridge::{BridgeError, CodexBridge, CodexPermissionMode, RunTurnRequest};
+use crate::agent::{AgentRouter, BridgeError, PermissionMode, RunTurnRequest};
 use crate::translation::extract_assistant_text;
 
 const PROJECTS_DIR_NAME: &str = "presentation_projects";
@@ -72,7 +72,7 @@ pub struct PresentationEditRequest {
     slide_index: usize,
     comments: Vec<PresentationCommentRequest>,
     #[serde(default)]
-    permission_mode: CodexPermissionMode,
+    permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,7 +96,7 @@ pub struct PptxEditRequest {
     project_id: String,
     comments: Vec<PptxCommentRequest>,
     #[serde(default)]
-    permission_mode: CodexPermissionMode,
+    permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -509,7 +509,7 @@ fn initial_slides_markdown(name: &str, template: &str) -> String {
          ---\n\n\
          ## 第二部分\n\n\
          - 点击元素添加评论\n\
-         - 一键提交给 Codex 修改\n\n\
+         - 一键提交给 Agent 修改\n\n\
          ---\n\
          layout: center\n\
          class: text-center\n\
@@ -730,14 +730,14 @@ fn parse_pptx_edit_response(
     let cleaned = clean_markdown_response(response);
     let start = cleaned
         .find('{')
-        .ok_or_else(|| PresentationError::new("pptx_edit_invalid", "Codex 没有返回有效 JSON"))?;
+        .ok_or_else(|| PresentationError::new("pptx_edit_invalid", "Agent 没有返回有效 JSON"))?;
     let end = cleaned
         .rfind('}')
-        .ok_or_else(|| PresentationError::new("pptx_edit_invalid", "Codex 返回的 JSON 不完整"))?;
+        .ok_or_else(|| PresentationError::new("pptx_edit_invalid", "Agent 返回的 JSON 不完整"))?;
     if end < start {
         return Err(PresentationError::new(
             "pptx_edit_invalid",
-            "Codex 返回的 JSON 不完整",
+            "Agent 返回的 JSON 不完整",
         ));
     }
     #[derive(Deserialize)]
@@ -753,13 +753,13 @@ fn parse_pptx_edit_response(
     if raw.edits.len() > 50 || (raw.edits.is_empty() && !allow_empty_edits) {
         return Err(PresentationError::new(
             "pptx_edit_empty",
-            "Codex 没有返回有效的 PPTX 修改",
+            "Agent 没有返回有效的 PPTX 修改",
         ));
     }
     if raw.edits.is_empty() {
         return Ok(PptxEditProposal {
             summary: if raw.summary.trim().is_empty() {
-                "Codex 已回复".to_owned()
+                "Agent 已回复".to_owned()
             } else {
                 raw.summary.trim().to_owned()
             },
@@ -778,7 +778,7 @@ fn parse_pptx_edit_response(
     }
     Ok(PptxEditProposal {
         summary: if raw.summary.trim().is_empty() {
-            "Codex 已生成 PPTX 修改".to_owned()
+            "Agent 已生成 PPTX 修改".to_owned()
         } else {
             raw.summary.trim().to_owned()
         },
@@ -926,7 +926,7 @@ pub fn save_presentation_markdown(
 
 #[tauri::command]
 pub async fn propose_presentation_edit(
-    bridge: State<'_, Arc<CodexBridge>>,
+    bridge: State<'_, Arc<AgentRouter>>,
     manager: State<'_, Arc<PresentationManager>>,
     request: PresentationEditRequest,
 ) -> Result<PresentationEditResult, PresentationError> {
@@ -963,6 +963,7 @@ pub async fn propose_presentation_edit(
     let outcome = bridge
         .inner()
         .run_turn(RunTurnRequest {
+            control: None,
             thread_id: None,
             workspace_id: Some(workspace_id),
             project_path: Some(project_path),
@@ -971,6 +972,7 @@ pub async fn propose_presentation_edit(
             output_schema: None,
             paper_context: None,
             context_file: None,
+            developer_instructions: None,
             permission_mode: request.permission_mode,
         })
         .await?;
@@ -983,7 +985,7 @@ pub async fn propose_presentation_edit(
                 .pointer("/turn/error/message")
                 .and_then(serde_json::Value::as_str)
                 .filter(|value| !value.trim().is_empty())
-                .unwrap_or("Codex 没有返回修改后的 Slidev Markdown");
+                .unwrap_or("Agent 没有返回修改后的 Slidev Markdown");
             PresentationError::new("presentation_edit_empty", detail)
         })?;
     Ok(PresentationEditResult { markdown })
@@ -991,7 +993,7 @@ pub async fn propose_presentation_edit(
 
 #[tauri::command]
 pub async fn propose_pptx_edit(
-    bridge: State<'_, Arc<CodexBridge>>,
+    bridge: State<'_, Arc<AgentRouter>>,
     manager: State<'_, Arc<PresentationManager>>,
     request: PptxEditRequest,
 ) -> Result<PptxEditProposal, PresentationError> {
@@ -1033,6 +1035,7 @@ pub async fn propose_pptx_edit(
     let outcome = bridge
         .inner()
         .run_turn(RunTurnRequest {
+            control: None,
             thread_id: None,
             workspace_id: Some(workspace_id),
             project_path: Some(directory.to_string_lossy().to_string()),
@@ -1041,6 +1044,7 @@ pub async fn propose_pptx_edit(
             output_schema: Some(pptx_edit_schema()),
             paper_context: None,
             context_file: None,
+            developer_instructions: None,
             permission_mode: request.permission_mode,
         })
         .await?;
@@ -1052,7 +1056,7 @@ pub async fn propose_pptx_edit(
                 .pointer("/turn/error/message")
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty())
-                .unwrap_or("Codex 没有返回 PPTX 修改方案");
+                .unwrap_or("Agent 没有返回 PPTX 修改方案");
             PresentationError::new("pptx_edit_empty", detail)
         })?;
     parse_pptx_edit_response(&model, &response, allow_empty_edits)

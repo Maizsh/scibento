@@ -1,6 +1,10 @@
+use super::{
+    BridgeError, PaperContextFile, PermissionMode as CodexPermissionMode, RunTurnRequest,
+    TurnOutcome,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    fmt, fs,
+    fs,
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex as StdMutex,
@@ -37,77 +41,6 @@ const LEGACY_WORKSPACE_AGENTS: &str = "# SciBento research workspace\n\n\
 - Put final figures and exports in the `artifacts/` directory.\n\
 - Use `uv run python` for Python analysis and plotting.\n\
 - Ask for approval before reading or writing outside this workspace.\n";
-
-#[derive(Debug, Clone, Serialize)]
-pub struct BridgeError {
-    pub code: String,
-    pub message: String,
-}
-
-impl BridgeError {
-    pub(crate) fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for BridgeError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.code, self.message)
-    }
-}
-
-impl std::error::Error for BridgeError {}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunTurnRequest {
-    #[serde(default)]
-    pub thread_id: Option<String>,
-    #[serde(default)]
-    pub workspace_id: Option<String>,
-    #[serde(default)]
-    pub project_path: Option<String>,
-    pub prompt: String,
-    #[serde(default)]
-    pub local_images: Vec<PathBuf>,
-    #[serde(default)]
-    pub output_schema: Option<Value>,
-    #[serde(default)]
-    pub paper_context: Option<String>,
-    #[serde(default)]
-    pub context_file: Option<PaperContextFile>,
-    #[serde(default)]
-    pub permission_mode: CodexPermissionMode,
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum CodexPermissionMode {
-    #[default]
-    Default,
-    ReadOnly,
-    Workspace,
-    DangerFullAccess,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PaperContextFile {
-    pub name: String,
-    pub content: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TurnOutcome {
-    pub thread_id: String,
-    pub turn_id: String,
-    pub status: String,
-    pub completed: Value,
-}
 
 #[derive(Debug, Clone, Serialize)]
 struct ProgressPayload {
@@ -148,6 +81,7 @@ struct AuthCompletedPayload {
 }
 
 trait EventSink: Send + Sync {
+    fn activity(&self, _payload: Value) {}
     fn emit_progress(&self, payload: ProgressPayload);
     fn emit_delta(&self, payload: DeltaPayload);
     fn emit_approval_needed(&self, payload: ApprovalNeededPayload);
@@ -159,6 +93,9 @@ struct TauriEventSink {
 }
 
 impl EventSink for TauriEventSink {
+    fn activity(&self, payload: Value) {
+        let _ = self.app.emit("turn:activity", payload);
+    }
     fn emit_progress(&self, payload: ProgressPayload) {
         let _ = self.app.emit(EVENT_PROGRESS, payload);
     }
@@ -182,6 +119,8 @@ struct ThreadContext {
     workspace_root: PathBuf,
     workspace_id: Option<String>,
     permission_mode: CodexPermissionMode,
+    approval_policy: Option<super::ApprovalPolicy>,
+    developer_instructions: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -212,7 +151,9 @@ struct CodexClient {
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value, BridgeError>>>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
     threads: RwLock<HashMap<String, ThreadContext>>,
+    steps: Mutex<HashMap<(String, String), Vec<Value>>>,
     completed_turns: Mutex<HashMap<(String, String), Value>>,
+    suppress_image_limit_errors: Mutex<HashSet<String>>,
     events: broadcast::Sender<ClientEvent>,
     diagnostics: Mutex<VecDeque<String>>,
     next_id: AtomicU64,
@@ -230,7 +171,9 @@ impl CodexClient {
             pending: Mutex::new(HashMap::new()),
             approvals: Mutex::new(HashMap::new()),
             threads: RwLock::new(HashMap::new()),
+            steps: Mutex::new(HashMap::new()),
             completed_turns: Mutex::new(HashMap::new()),
+            suppress_image_limit_errors: Mutex::new(HashSet::new()),
             events,
             diagnostics: Mutex::new(VecDeque::new()),
             next_id: AtomicU64::new(1),
@@ -274,15 +217,48 @@ impl CodexClient {
     async fn start_thread(
         &self,
         workspace_root: &Path,
+        research_home: Option<&Path>,
         workspace_id: Option<String>,
         permission_mode: CodexPermissionMode,
+        approval_policy: Option<super::ApprovalPolicy>,
+        developer_instructions: Option<&str>,
     ) -> Result<ThreadContext, BridgeError> {
         let workspace_root = canonical_or_error(workspace_root, "workspace")?;
         let workspace_text = path_to_string(&workspace_root)?;
+        let normalized_instructions = developer_instructions
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
 
         let mut params = Map::new();
         params.insert("cwd".into(), Value::String(workspace_text));
+        if let Some(instructions) = &normalized_instructions {
+            params.insert(
+                "developerInstructions".into(),
+                Value::String(instructions.clone()),
+            );
+        }
+        if let Some(config) = workspace_id
+            .as_deref()
+            .and_then(|id| crate::research::config(research_home?, id))
+        {
+            params.insert("config".into(), config);
+        }
         apply_thread_permission(&mut params, permission_mode);
+        if let Some(policy) = &approval_policy {
+            configure_review(&mut params, policy);
+        }
+        if workspace_id
+            .as_deref()
+            .is_some_and(|s| s.starts_with("organize-"))
+        {
+            params.insert("approvalPolicy".into(), json!("never"));
+            params.insert("ephemeral".into(), json!(true));
+            params.insert(
+                "config".into(),
+                json!({"features":{"shell_tool":false},"web_search":"disabled"}),
+            );
+        }
         let response = self.request("thread/start", Value::Object(params)).await?;
 
         let thread_id = response
@@ -302,20 +278,161 @@ impl CodexClient {
 
         let resolved_root = match response_cwd {
             Some(cwd) => canonical_or_error(&cwd, "thread cwd")?,
-            None => workspace_root,
+            None => workspace_root.clone(),
         };
 
+        if resolved_root != workspace_root {
+            return Err(BridgeError::new(
+                "invalid_workspace",
+                "Codex 返回的工作目录与请求不符",
+            ));
+        }
         let context = ThreadContext {
             id: thread_id.clone(),
             workspace_root: resolved_root,
             workspace_id,
             permission_mode,
+            approval_policy,
+            developer_instructions: normalized_instructions,
         };
         self.threads
             .write()
             .await
             .insert(thread_id, context.clone());
         Ok(context)
+    }
+
+    async fn remove_thread(&self, thread_id: &str) {
+        self.threads.write().await.remove(thread_id);
+    }
+
+    async fn revert_turn(&self, thread_id: &str, before_turn_id: &str) -> Result<(), BridgeError> {
+        if before_turn_id.trim().is_empty() {
+            return Err(BridgeError::new(
+                "invalid_request",
+                "缺少用于回滚会话的 turn id",
+            ));
+        }
+        self.request(
+            "thread/revert",
+            json!({
+                "threadId": thread_id,
+                "beforeTurnId": before_turn_id,
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn emit_recovery_notice(&self, thread: &ThreadContext) {
+        let notice = "检测到读取的图片超出模型接口大小限制，已自动撤回失败步骤并将报错反馈给 Agent，正在调整方式继续执行…";
+        self.sink.emit_progress(ProgressPayload {
+            step_text: notice.to_owned(),
+            thread_id: Some(thread.id.clone()),
+            workspace_id: thread.workspace_id.clone(),
+        });
+        self.sink.emit_delta(DeltaPayload {
+            delta: format!("\n\n> {notice}\n\n"),
+            kind: "assistant".to_owned(),
+            thread_id: Some(thread.id.clone()),
+            workspace_id: thread.workspace_id.clone(),
+        });
+    }
+
+    async fn run_turn_with_recovery(
+        &self,
+        thread: &ThreadContext,
+        request: &RunTurnRequest,
+        research_home: Option<&Path>,
+        existed_before: bool,
+    ) -> Result<TurnOutcome, BridgeError> {
+        self.suppress_image_limit_errors
+            .lock()
+            .await
+            .insert(thread.id.clone());
+        let first_result = self.run_turn(thread, request).await;
+        self.suppress_image_limit_errors
+            .lock()
+            .await
+            .remove(&thread.id);
+        let outcome = first_result?;
+
+        if outcome.status != "failed" {
+            return Ok(outcome);
+        }
+        let Some(detail) = turn_error_message(&outcome) else {
+            return Ok(outcome);
+        };
+        if !is_image_size_limit_error(&detail) {
+            return Ok(outcome);
+        }
+
+        let cleaned_detail = extract_api_error_message(&detail);
+        self.push_diagnostic(format!(
+            "检测到图片大小超限错误，准备撤回失败轮次并自动反馈续跑：{cleaned_detail}"
+        ))
+        .await;
+
+        let mut kept_history = false;
+        let recovery_thread = if existed_before {
+            match self.revert_turn(&thread.id, &outcome.turn_id).await {
+                Ok(()) => {
+                    kept_history = true;
+                    thread.clone()
+                }
+                Err(error) => {
+                    self.push_diagnostic(format!(
+                        "thread/revert 回滚失败，将新建干净会话重试：{error}"
+                    ))
+                    .await;
+                    self.remove_thread(&thread.id).await;
+                    self.start_thread(
+                        &thread.workspace_root,
+                        research_home,
+                        thread.workspace_id.clone(),
+                        thread.permission_mode,
+                        thread.approval_policy.clone(),
+                        thread.developer_instructions.as_deref(),
+                    )
+                    .await?
+                }
+            }
+        } else {
+            self.remove_thread(&thread.id).await;
+            self.start_thread(
+                &thread.workspace_root,
+                research_home,
+                thread.workspace_id.clone(),
+                thread.permission_mode,
+                thread.approval_policy.clone(),
+                thread.developer_instructions.as_deref(),
+            )
+            .await?
+        };
+
+        self.emit_recovery_notice(&recovery_thread).await;
+        let recovery_request =
+            build_image_limit_recovery_request(request, &cleaned_detail, kept_history);
+        let mut retry_outcome = self.run_turn(&recovery_thread, &recovery_request).await?;
+        retry_outcome.completed["imageRecoveryAttempted"] = json!(true);
+
+        if retry_outcome.status == "failed"
+            && turn_error_message(&retry_outcome)
+                .is_some_and(|message| is_image_size_limit_error(&message))
+        {
+            let reverted = if existed_before && kept_history {
+                self.revert_turn(&recovery_thread.id, &retry_outcome.turn_id)
+                    .await
+                    .is_ok()
+            } else {
+                false
+            };
+            if !reverted {
+                self.remove_thread(&recovery_thread.id).await;
+                retry_outcome.completed["threadReset"] = json!(true);
+            }
+        }
+        Ok(retry_outcome)
     }
 
     async fn thread_context(&self, thread_id: &str) -> Option<ThreadContext> {
@@ -331,9 +448,15 @@ impl CodexClient {
         }
     }
 
-    async fn set_thread_permission(&self, thread_id: &str, permission_mode: CodexPermissionMode) {
+    async fn set_thread_permission(
+        &self,
+        thread_id: &str,
+        permission_mode: CodexPermissionMode,
+        approval_policy: Option<super::ApprovalPolicy>,
+    ) {
         if let Some(context) = self.threads.write().await.get_mut(thread_id) {
             context.permission_mode = permission_mode;
+            context.approval_policy = approval_policy;
         }
     }
 
@@ -344,18 +467,6 @@ impl CodexClient {
             .await
             .get(thread_id)
             .and_then(|context| context.workspace_id.clone())
-    }
-
-    async fn permission_mode_for_thread(
-        &self,
-        thread_id: Option<&str>,
-    ) -> Option<CodexPermissionMode> {
-        let thread_id = thread_id?;
-        self.threads
-            .read()
-            .await
-            .get(thread_id)
-            .map(|context| context.permission_mode)
     }
 
     async fn run_turn(
@@ -422,6 +533,23 @@ impl CodexClient {
         }
         apply_turn_permission(&mut params, thread, request.permission_mode)?;
 
+        if thread
+            .workspace_id
+            .as_deref()
+            .is_some_and(|s| s.starts_with("organize-"))
+        {
+            params.insert("approvalPolicy".into(), json!("never"));
+        }
+        if let Some(control) = &request.control {
+            configure_review(&mut params, &control.policy);
+            if control.stop_before_start().await {
+                return Ok(build_turn_outcome(
+                    &thread.id,
+                    "",
+                    json!({"turn":{"status":"interrupted"}}),
+                ));
+            }
+        }
         // Subscribe before turn/start so a very fast completion cannot be missed.
         let mut events = self.events.subscribe();
         let response = self.request("turn/start", Value::Object(params)).await?;
@@ -438,7 +566,15 @@ impl CodexClient {
         }
 
         loop {
-            match events.recv().await {
+            let event = tokio::select! {
+                event=events.recv()=>event,
+                Some(reply)=async{request.control.as_ref().unwrap().next().await}, if request.control.is_some()=>{
+                    let result=self.request("turn/interrupt",json!({"threadId":thread.id,"turnId":turn_id})).await;
+                    let _=reply.send(result.map(|_|()));
+                    continue;
+                }
+            };
+            match event {
                 Ok(ClientEvent::Notification { method, params }) if method == "turn/completed" => {
                     if completion_matches(&params, &thread.id, &turn_id) {
                         self.completed_turns.lock().await.remove(&key);
@@ -644,9 +780,84 @@ impl CodexClient {
         )));
     }
 
-    async fn handle_notification(self: &Arc<Self>, method: &str, params: Value) {
+    async fn handle_notification(self: &Arc<Self>, method: &str, mut params: Value) {
+        if matches!(
+            method,
+            "item/started"
+                | "item/completed"
+                | "item/autoApprovalReview/started"
+                | "item/autoApprovalReview/completed"
+        ) && let Some(thread) = params["threadId"].as_str()
+            && let Some(workspace) = self.workspace_id_for_thread(Some(thread)).await
+            && workspace.starts_with("session-")
+        {
+            let i = &params["item"];
+            let review = method.contains("autoApprovalReview");
+            let kind = if review {
+                "review"
+            } else {
+                i["type"].as_str().unwrap_or_default()
+            };
+            if matches!(
+                kind,
+                "review"
+                    | "fileChange"
+                    | "commandExecution"
+                    | "mcpToolCall"
+                    | "dynamicToolCall"
+                    | "imageGeneration"
+                    | "webSearch"
+                    | "collabAgentToolCall"
+            ) {
+                let title = i["tool"]
+                    .as_str()
+                    .or_else(|| i["command"].as_str())
+                    .or_else(|| i.pointer("/changes/0/path").and_then(Value::as_str))
+                    .unwrap_or("");
+                let status = if method.ends_with("/started") {
+                    "inProgress"
+                } else if review {
+                    params["review"]["status"].as_str().unwrap_or("completed")
+                } else {
+                    i["status"].as_str().unwrap_or("completed")
+                };
+                self.sink.activity(json!({"workspace_id":workspace,"thread_id":thread,"id": if review {params["reviewId"].as_str().or(params["targetItemId"].as_str())} else {i["id"].as_str()},"kind":kind,"title":title.chars().take(220).collect::<String>(),"status":status,"risk":params["review"]["riskLevel"]}));
+            }
+        }
+        if method == "item/completed"
+            && let (Some(thread), Some(turn)) =
+                (params["threadId"].as_str(), params["turnId"].as_str())
+        {
+            let i = &params["item"];
+            if matches!(
+                i["type"].as_str(),
+                Some("commandExecution" | "fileChange" | "mcpToolCall")
+            ) {
+                let mut steps = self.steps.lock().await;
+                let log = steps
+                    .entry((thread.to_owned(), turn.to_owned()))
+                    .or_default();
+                if log.len() < 300 {
+                    log.push(json!({"type":i["type"],"status":i["status"],"command":i["command"],"exit":i["exitCode"],"tool":i["tool"],"duration":i["durationMs"]}));
+                }
+            }
+        }
         if method == "turn/completed" {
             if let Some((thread_id, turn_id)) = completion_key(&params) {
+                self.approvals.lock().await.retain(|_, a| {
+                    let owner = a.params["threadId"]
+                        .as_str()
+                        .or_else(|| a.params["conversationId"].as_str());
+                    owner != Some(thread_id.as_str())
+                        || a.params["turnId"].as_str().is_some_and(|id| id != turn_id)
+                });
+                params["researchSteps"] = json!(
+                    self.steps
+                        .lock()
+                        .await
+                        .remove(&(thread_id.clone(), turn_id.clone()))
+                        .unwrap_or_default()
+                );
                 self.completed_turns
                     .lock()
                     .await
@@ -703,26 +914,27 @@ impl CodexClient {
             .pointer("/turn/status")
             .and_then(Value::as_str)
             .or_else(|| params.get("status").and_then(Value::as_str));
-        if !matches!(status, Some("failed" | "interrupted")) {
+        if status != Some("failed") {
             return;
         }
-
         let detail = params
             .pointer("/turn/error/message")
             .and_then(Value::as_str)
-            .unwrap_or(if status == Some("interrupted") {
-                "本轮任务已中止。"
-            } else {
-                "Codex 未能完成本轮任务。"
-            });
+            .unwrap_or("Codex 未能完成本轮任务。");
         let thread_id = params
             .get("threadId")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        if let Some(id) = thread_id.as_deref()
+            && is_image_size_limit_error(detail)
+            && self.suppress_image_limit_errors.lock().await.contains(id)
+        {
+            return;
+        }
         let workspace_id = self.workspace_id_for_thread(thread_id.as_deref()).await;
         self.sink.emit_friendly_error(FriendlyErrorPayload {
             title: "本轮任务未完成".into(),
-            message: detail.to_owned(),
+            message: format_friendly_turn_error(detail, false),
             support_hint: "可以补充说明后重新运行，或导出诊断信息。".into(),
             thread_id,
             workspace_id,
@@ -730,23 +942,31 @@ impl CodexClient {
     }
 
     async fn handle_server_request(self: &Arc<Self>, id: Value, method: &str, params: Value) {
-        if is_approval_method(method) {
-            let thread_id = params
-                .get("threadId")
-                .and_then(Value::as_str)
-                .or_else(|| params.get("conversationId").and_then(Value::as_str));
-            if self.permission_mode_for_thread(thread_id).await
-                == Some(CodexPermissionMode::DangerFullAccess)
-                && let Ok(result) = manual_approval_response(method, &params, true)
-            {
-                if let Err(error) = self.send_response(id, result).await {
-                    self.push_diagnostic(format!("自动响应 {method} 失败：{error}"))
-                        .await;
-                }
-                return;
+        let thread_id = params["threadId"]
+            .as_str()
+            .or_else(|| params["conversationId"].as_str());
+        let context = match thread_id {
+            Some(id) => self.thread_context(id).await,
+            None => None,
+        };
+        let policy = context.as_ref().and_then(|c| c.approval_policy.as_ref());
+        let full = context
+            .as_ref()
+            .is_some_and(|c| c.permission_mode == CodexPermissionMode::DangerFullAccess);
+        if (is_approval_method(method) || is_research_confirmation(method, &params))
+            && full
+            && let Ok(result) = manual_approval_response(method, &params, true)
+        {
+            if let Err(error) = self.send_response(id, result).await {
+                self.push_diagnostic(format!("响应 {method} 失败：{error}"))
+                    .await;
             }
+            return;
         }
-        if let Some(result) = self.auto_approval_response(method, &params).await {
+        // Explicit native policies own all approval decisions, including untrusted commands.
+        if policy.is_none()
+            && let Some(result) = self.auto_approval_response(method, &params).await
+        {
             if let Err(error) = self.send_response(id, result).await {
                 self.push_diagnostic(format!("自动响应 {method} 失败：{error}"))
                     .await;
@@ -754,12 +974,13 @@ impl CodexClient {
             return;
         }
 
-        if is_approval_method(method) {
+        if is_approval_method(method) || is_research_confirmation(method, &params) {
             let public_id = request_id_to_string(&id);
             let summary = human_approval_summary(method, &params);
             let thread_id = params
                 .get("threadId")
                 .and_then(Value::as_str)
+                .or_else(|| params["conversationId"].as_str())
                 .map(str::to_owned);
             let workspace_id = self.workspace_id_for_thread(thread_id.as_deref()).await;
             self.push_diagnostic(format!("等待审批 {method} id={public_id}"))
@@ -1145,19 +1366,42 @@ impl CodexBridge {
         }
 
         let client = self.ensure_client().await?;
+        let policy = request.control.as_ref().map(|c| c.policy.clone());
+        let existed_before = request.thread_id.is_some();
         let thread = if let Some(thread_id) = request.thread_id.as_deref() {
-            let thread = client.thread_context(thread_id).await.ok_or_else(|| {
+            let mut thread = client.thread_context(thread_id).await.ok_or_else(|| {
                 BridgeError::new(
                     "thread_not_found",
                     "找不到该 Codex 会话，请重新发起一轮任务",
                 )
             })?;
+            if let Some(id) = request
+                .workspace_id
+                .as_deref()
+                .filter(|id| id.starts_with("session-"))
+            {
+                let expected = match request.project_path.as_deref() {
+                    Some(path) => canonical_or_error(Path::new(path), "project")?,
+                    None => self.prepare_workspace(&validate_workspace_id(Some(id))?)?,
+                };
+                if thread.workspace_id.as_deref() != Some(id) || thread.workspace_root != expected {
+                    return Err(BridgeError::new(
+                        "thread_not_found",
+                        "工作目录已改变，需要重新连接",
+                    ));
+                }
+            }
             client
                 .set_thread_workspace_id(thread_id, request.workspace_id.clone())
                 .await;
             client
-                .set_thread_permission(thread_id, request.permission_mode)
+                .set_thread_permission(thread_id, request.permission_mode, policy.clone())
                 .await;
+            if let Some(workspace_id) = request.workspace_id.clone() {
+                thread.workspace_id = Some(workspace_id);
+            }
+            thread.permission_mode = request.permission_mode;
+            thread.approval_policy = policy;
             thread
         } else if let Some(project_path) = request
             .project_path
@@ -1175,19 +1419,36 @@ impl CodexBridge {
             client
                 .start_thread(
                     &project_dir,
+                    self.workspaces_dir.parent(),
                     request.workspace_id.clone(),
                     request.permission_mode,
+                    policy,
+                    request.developer_instructions.as_deref(),
                 )
                 .await?
         } else {
             let workspace_id = validate_workspace_id(request.workspace_id.as_deref())?;
             let workspace_dir = self.prepare_workspace(&workspace_id)?;
             client
-                .start_thread(&workspace_dir, Some(workspace_id), request.permission_mode)
+                .start_thread(
+                    &workspace_dir,
+                    self.workspaces_dir.parent(),
+                    Some(workspace_id),
+                    request.permission_mode,
+                    policy,
+                    request.developer_instructions.as_deref(),
+                )
                 .await?
         };
 
-        client.run_turn(&thread, &request).await
+        client
+            .run_turn_with_recovery(
+                &thread,
+                &request,
+                self.workspaces_dir.parent(),
+                existed_before,
+            )
+            .await
     }
 
     pub async fn respond_approval(
@@ -1688,6 +1949,97 @@ fn build_turn_outcome(thread_id: &str, turn_id: &str, completed: Value) -> TurnO
     }
 }
 
+pub(crate) fn turn_error_message(outcome: &TurnOutcome) -> Option<String> {
+    outcome
+        .completed
+        .pointer("/turn/error/message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) fn extract_api_error_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let candidate = if trimmed.starts_with('{') {
+        Some(trimmed)
+    } else {
+        trimmed.find('{').map(|index| &trimmed[index..])
+    };
+    if let Some(json_text) = candidate
+        && let Ok(parsed) = serde_json::from_str::<Value>(json_text)
+        && let Some(message) = parsed
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .or_else(|| parsed.get("message").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    {
+        if message != trimmed && message.starts_with('{') {
+            return extract_api_error_message(message);
+        }
+        return message.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+pub(crate) fn is_image_size_limit_error(raw: &str) -> bool {
+    let extracted = extract_api_error_message(raw);
+    let lower = format!("{raw}\n{extracted}").to_ascii_lowercase();
+    lower.contains("image file size exceeds limit")
+        || (lower.contains("image")
+            && (lower.contains("exceeds limit")
+                || lower.contains("exceeds maximum size")
+                || lower.contains("size exceeds")
+                || lower.contains("too large")
+                || lower.contains("size limit")))
+}
+
+pub(crate) fn format_friendly_turn_error(raw: &str, thread_reset: bool) -> String {
+    let extracted = extract_api_error_message(raw);
+    if is_image_size_limit_error(&extracted) {
+        let suffix = if thread_reset {
+            "当前会话已自动重置，你可以直接重新提问，或先清理/压缩超大图片后再让 Agent 查看。"
+        } else {
+            "已自动撤回失败步骤，你可以直接继续对话（例如让 Agent 跳过看图或先压缩临时预览图）。"
+        };
+        return format!("读取的图片体积超出模型接口的单图大小限制（{extracted}）。{suffix}");
+    }
+    if extracted.is_empty() {
+        "Codex 未能完成本轮任务。".to_owned()
+    } else {
+        extracted
+    }
+}
+
+fn build_image_limit_recovery_request(
+    original: &RunTurnRequest,
+    cleaned_error: &str,
+    kept_history: bool,
+) -> RunTurnRequest {
+    let mut recovery = original.clone();
+    recovery.local_images.clear();
+    let history_note = if kept_history {
+        "上一轮失败步骤已从对话历史中撤回，请先检查工作区已有改动避免重复修改。"
+    } else {
+        "已为你重建干净会话，请先检查工作区当前文件状态再继续完成任务。"
+    };
+    recovery.prompt = format!(
+        "[系统恢复提示] 上一轮执行因读取的图片超过模型接口大小限制而中断：{cleaned_error}\n\
+{history_note}\n\
+重要约束：\n\
+1. 切勿再直接对体积异常偏大的原图文件调用 view_image（即使像素宽高不大，含大量元数据的 PNG/JPG 也会导致原始字节超限）。\n\
+2. 如确实需要查看该图片内容，请先用命令行检查图片文件大小（如 ls -lh），并将需要查看的图片在 .build/ 或系统临时目录重新编码/压缩为不超过 2 MB 的临时预览图后再用 view_image 查看，绝不要修改原始图片文件。\n\
+3. 如果仅通过 .tex 正文和图注即可完成任务，也可以直接跳过看图继续修改。\n\n\
+请继续完成用户的原始任务：\n{}",
+        original.prompt.trim()
+    );
+    recovery
+}
+
 fn completion_key(params: &Value) -> Option<(String, String)> {
     let thread_id = params.get("threadId")?.as_str()?.to_owned();
     let turn_id = params
@@ -1702,6 +2054,53 @@ fn completion_matches(params: &Value, thread_id: &str, turn_id: &str) -> bool {
     completion_key(params).is_some_and(|(event_thread, event_turn)| {
         event_thread == thread_id && event_turn == turn_id
     })
+}
+
+// Explicit on every turn so switching modes never inherits a previous reviewer.
+fn configure_review(params: &mut Map<String, Value>, policy: &super::ApprovalPolicy) {
+    use super::ApprovalPolicy::*;
+    let native = match policy {
+        Manual | AutoReview => json!("on-request"),
+        _ => json!(policy),
+    };
+    params.insert("approvalPolicy".into(), native);
+    params.insert(
+        "approvalsReviewer".into(),
+        json!(if matches!(policy, AutoReview) {
+            "auto_review"
+        } else {
+            "user"
+        }),
+    );
+}
+
+#[test]
+fn switching_reviewer_resets_previous_turn_settings() {
+    use super::ApprovalPolicy::*;
+    let mut params = Map::new();
+    for (policy, reviewer, approval, mode) in [
+        (
+            AutoReview,
+            "auto_review",
+            "on-request",
+            CodexPermissionMode::Workspace,
+        ),
+        (
+            Never,
+            "user",
+            "never",
+            CodexPermissionMode::DangerFullAccess,
+        ),
+        (Manual, "user", "on-request", CodexPermissionMode::ReadOnly),
+    ] {
+        assert_eq!(
+            policy.clone().resolve(CodexPermissionMode::Workspace).0,
+            mode
+        );
+        configure_review(&mut params, &policy);
+        assert_eq!(params["approvalsReviewer"], reviewer);
+        assert_eq!(params["approvalPolicy"], approval);
+    }
 }
 
 fn item_progress_text(params: &Value) -> Option<&'static str> {
@@ -1725,6 +2124,40 @@ fn request_id_to_string(id: &Value) -> String {
     }
 }
 
+// Only local research confirmations are actionable with a yes/no dialog.
+// Never treat URL requests or forms asking for values as consent prompts.
+fn is_research_confirmation(method: &str, params: &Value) -> bool {
+    method == "mcpServer/elicitation/request"
+        && params["serverName"] == "scibento"
+        && params["mode"] == "form"
+        && params["message"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+        && params
+            .pointer("/requestedSchema/properties")
+            .and_then(Value::as_object)
+            .is_some_and(|p| p.is_empty())
+}
+#[test]
+fn only_empty_local_research_forms_use_the_confirmation_dialog() {
+    let method = "mcpServer/elicitation/request";
+    let mut params = json!({"serverName":"scibento","mode":"form","message":"Register artifact","requestedSchema":{"type":"object","properties":{}}});
+    assert!(is_research_confirmation(method, &params));
+    assert!(!is_approval_method(method));
+    assert_eq!(
+        manual_approval_response(method, &params, true).unwrap()["action"],
+        "accept"
+    );
+    assert_eq!(
+        manual_approval_response(method, &params, false).unwrap()["action"],
+        "decline"
+    );
+    params["serverName"] = json!("other");
+    assert!(!is_research_confirmation(method, &params));
+    params["serverName"] = json!("scibento");
+    params["requestedSchema"]["properties"]["value"] = json!({"type":"string"});
+    assert!(!is_research_confirmation(method, &params));
+}
 fn is_approval_method(method: &str) -> bool {
     matches!(
         method,
@@ -1742,6 +2175,11 @@ fn manual_approval_response(
     approved: bool,
 ) -> Result<Value, BridgeError> {
     match method {
+        _ if is_research_confirmation(method, params) => Ok(if approved {
+            json!({"action":"accept","content":{}})
+        } else {
+            json!({"action":"decline"})
+        }),
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
             Ok(json!({ "decision": if approved { "accept" } else { "decline" } }))
         }
@@ -1781,6 +2219,10 @@ fn manual_approval_response(
 
 fn human_approval_summary(method: &str, params: &Value) -> String {
     let summary = match method {
+        _ if is_research_confirmation(method, params) => format!(
+            "本地科研工具请求确认 · {}",
+            params["message"].as_str().unwrap_or_default()
+        ),
         "item/commandExecution/requestApproval" => {
             if let Some(host) = params
                 .pointer("/networkApprovalContext/host")
@@ -2983,7 +3425,9 @@ mod tests {
                 id: "thread-1".into(),
                 workspace_root: self.root.clone(),
                 workspace_id: None,
+                approval_policy: None,
                 permission_mode: CodexPermissionMode::Default,
+                developer_instructions: None,
             }
         }
     }
@@ -3021,8 +3465,11 @@ mod tests {
             let thread = driver_client
                 .start_thread(
                     &root,
+                    None,
                     Some("session-test".into()),
                     CodexPermissionMode::Default,
+                    None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -3030,6 +3477,7 @@ mod tests {
                 .run_turn(
                     &thread,
                     &RunTurnRequest {
+                        control: None,
                         thread_id: None,
                         workspace_id: None,
                         project_path: None,
@@ -3038,6 +3486,7 @@ mod tests {
                         output_schema: Some(json!({"type": "object"})),
                         paper_context: None,
                         context_file: None,
+                        developer_instructions: None,
                         permission_mode: CodexPermissionMode::Default,
                     },
                 )
@@ -3272,6 +3721,43 @@ mod tests {
 
         assert!(receiver.try_recv().is_err());
         assert_eq!(sink.approvals.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn never_automatically_accepts_cross_directory_copy() {
+        let workspace = TestWorkspace::new();
+        let sink = Arc::new(RecordingSink::default());
+        let (outbound, mut receiver) = mpsc::unbounded_channel();
+        let client = CodexClient::detached(outbound, sink.clone());
+        let mut thread = workspaces_thread(&workspace);
+        let (mode, policy) =
+            crate::agent::ApprovalPolicy::Never.resolve(CodexPermissionMode::Workspace);
+        thread.permission_mode = mode;
+        thread.approval_policy = Some(policy);
+        client
+            .threads
+            .write()
+            .await
+            .insert("thread-1".into(), thread);
+
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": "copy",
+                "method": "item/commandExecution/requestApproval",
+                "params": {
+                    "threadId": "thread-1",
+                    "cwd": workspace.root,
+                    "command": "cp -R assets ../merged/"
+                }
+            }))
+            .await;
+
+        assert!(sink.approvals.lock().unwrap().is_empty());
+        assert_eq!(
+            next_frame(&mut receiver).await["result"],
+            json!({"decision": "accept"})
+        );
     }
 
     #[tokio::test]
@@ -3688,7 +4174,9 @@ mod tests {
             id: "thread-permission".into(),
             workspace_root: PathBuf::from("D:/project"),
             workspace_id: None,
+            approval_policy: None,
             permission_mode: CodexPermissionMode::Workspace,
+            developer_instructions: None,
         };
         let mut turn_workspace = Map::new();
         apply_turn_permission(&mut turn_workspace, &thread, CodexPermissionMode::Workspace)
@@ -3714,5 +4202,280 @@ mod tests {
             json!({"type": "dangerFullAccess"})
         );
         assert_eq!(turn_full["approvalPolicy"], json!("never"));
+    }
+
+    #[test]
+    fn image_size_limit_error_is_detected_and_formatted_from_api_json() {
+        let raw = r#"{"error":{"message":"input[32].output[0]: image file size exceeds limit 32 MB (request_id: 30cfdc50-643a-4175-93b8-07c99e9d14f7)","type":"invalid_request_error","param":null,"code":"invalid_request_error"}}"#;
+        let extracted = extract_api_error_message(raw);
+        assert_eq!(
+            extracted,
+            "input[32].output[0]: image file size exceeds limit 32 MB (request_id: 30cfdc50-643a-4175-93b8-07c99e9d14f7)"
+        );
+        assert!(is_image_size_limit_error(raw));
+        assert!(format_friendly_turn_error(raw, false).contains("已自动撤回失败步骤"));
+        assert!(format_friendly_turn_error(raw, true).contains("当前会话已自动重置"));
+        assert!(!is_image_size_limit_error("rate limit exceeded"));
+    }
+
+    #[tokio::test]
+    async fn image_size_limit_failure_reverts_existing_thread_and_retries_once_with_error_feedback()
+    {
+        let workspace = TestWorkspace::new();
+        let sink = Arc::new(RecordingSink::default());
+        let (outbound, mut receiver) = mpsc::unbounded_channel();
+        let client = CodexClient::detached(outbound, sink.clone());
+
+        let driver_client = client.clone();
+        let root = workspace.root.clone();
+        let driver = tokio::spawn(async move {
+            let thread = driver_client
+                .start_thread(
+                    &root,
+                    None,
+                    Some("latex-chat-proj".into()),
+                    CodexPermissionMode::Workspace,
+                    None,
+                    Some("Avoid direct view_image on files larger than 10 MB."),
+                )
+                .await
+                .unwrap();
+            let request = RunTurnRequest {
+                control: None,
+                thread_id: Some(thread.id.clone()),
+                workspace_id: Some("latex-chat-proj".into()),
+                project_path: None,
+                prompt: "修改叙事结构，转向早期预警".into(),
+                local_images: Vec::new(),
+                output_schema: None,
+                paper_context: None,
+                context_file: None,
+                developer_instructions: Some(
+                    "Avoid direct view_image on files larger than 10 MB.".into(),
+                ),
+                permission_mode: CodexPermissionMode::Workspace,
+            };
+            driver_client
+                .run_turn_with_recovery(&thread, &request, None, true)
+                .await
+                .unwrap()
+        });
+
+        let thread_start = next_frame(&mut receiver).await;
+        assert_eq!(thread_start["method"], "thread/start");
+        assert_eq!(
+            thread_start["params"]["developerInstructions"],
+            json!("Avoid direct view_image on files larger than 10 MB.")
+        );
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": thread_start["id"],
+                "result": {"thread": {"id": "thread-existing", "cwd": workspace.root}}
+            }))
+            .await;
+
+        let turn_one = next_frame(&mut receiver).await;
+        assert_eq!(turn_one["method"], "turn/start");
+        assert_eq!(turn_one["params"]["threadId"], "thread-existing");
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": turn_one["id"],
+                "result": {"turn": {"id": "turn-fail"}}
+            }))
+            .await;
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "thread-existing",
+                    "turn": {
+                        "id": "turn-fail",
+                        "status": "failed",
+                        "error": {
+                            "message": r#"{"error":{"message":"input[32].output[0]: image file size exceeds limit 32 MB","type":"invalid_request_error"}}"#
+                        }
+                    }
+                }
+            }))
+            .await;
+
+        let revert = next_frame(&mut receiver).await;
+        assert_eq!(revert["method"], "thread/revert");
+        assert_eq!(revert["params"]["threadId"], "thread-existing");
+        assert_eq!(revert["params"]["beforeTurnId"], "turn-fail");
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": revert["id"],
+                "result": {}
+            }))
+            .await;
+
+        let turn_two = next_frame(&mut receiver).await;
+        assert_eq!(turn_two["method"], "turn/start");
+        assert_eq!(turn_two["params"]["threadId"], "thread-existing");
+        let retry_prompt = turn_two["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(retry_prompt.contains("image file size exceeds limit 32 MB"));
+        assert!(retry_prompt.contains("修改叙事结构，转向早期预警"));
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": turn_two["id"],
+                "result": {"turn": {"id": "turn-recovered"}}
+            }))
+            .await;
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "thread-existing",
+                    "turn": {
+                        "id": "turn-recovered",
+                        "status": "completed",
+                        "items": [{"type": "agentMessage", "id": "m1", "text": "已完成早期预警叙事调整"}]
+                    }
+                }
+            }))
+            .await;
+
+        let outcome = driver.await.unwrap();
+        assert_eq!(outcome.status, "completed");
+        assert_eq!(outcome.thread_id, "thread-existing");
+        assert_eq!(outcome.completed["imageRecoveryAttempted"], json!(true));
+        assert!(sink.errors.lock().unwrap().is_empty());
+        assert!(
+            sink.progress
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|item| item.step_text.contains("自动撤回失败步骤"))
+        );
+    }
+
+    #[tokio::test]
+    async fn image_size_limit_failure_on_new_thread_starts_clean_thread_and_stops_after_one_retry()
+    {
+        let workspace = TestWorkspace::new();
+        let sink = Arc::new(RecordingSink::default());
+        let (outbound, mut receiver) = mpsc::unbounded_channel();
+        let client = CodexClient::detached(outbound, sink.clone());
+
+        let driver_client = client.clone();
+        let root = workspace.root.clone();
+        let driver = tokio::spawn(async move {
+            let thread = driver_client
+                .start_thread(
+                    &root,
+                    None,
+                    Some("latex-chat-new".into()),
+                    CodexPermissionMode::Workspace,
+                    None,
+                    Some("large image hint"),
+                )
+                .await
+                .unwrap();
+            let request = RunTurnRequest {
+                control: None,
+                thread_id: None,
+                workspace_id: Some("latex-chat-new".into()),
+                project_path: None,
+                prompt: "核对流程图".into(),
+                local_images: Vec::new(),
+                output_schema: None,
+                paper_context: None,
+                context_file: None,
+                developer_instructions: Some("large image hint".into()),
+                permission_mode: CodexPermissionMode::Workspace,
+            };
+            driver_client
+                .run_turn_with_recovery(&thread, &request, None, false)
+                .await
+                .unwrap()
+        });
+
+        let first_thread = next_frame(&mut receiver).await;
+        assert_eq!(first_thread["method"], "thread/start");
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": first_thread["id"],
+                "result": {"thread": {"id": "thread-1", "cwd": workspace.root}}
+            }))
+            .await;
+
+        let first_turn = next_frame(&mut receiver).await;
+        assert_eq!(first_turn["method"], "turn/start");
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": first_turn["id"],
+                "result": {"turn": {"id": "turn-1"}}
+            }))
+            .await;
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "thread-1",
+                    "turn": {
+                        "id": "turn-1",
+                        "status": "failed",
+                        "error": {"message": "image file size exceeds limit 32 MB"}
+                    }
+                }
+            }))
+            .await;
+
+        let replacement_thread = next_frame(&mut receiver).await;
+        assert_eq!(replacement_thread["method"], "thread/start");
+        assert_eq!(
+            replacement_thread["params"]["developerInstructions"],
+            json!("large image hint")
+        );
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": replacement_thread["id"],
+                "result": {"thread": {"id": "thread-2", "cwd": workspace.root}}
+            }))
+            .await;
+
+        let second_turn = next_frame(&mut receiver).await;
+        assert_eq!(second_turn["method"], "turn/start");
+        assert_eq!(second_turn["params"]["threadId"], "thread-2");
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": second_turn["id"],
+                "result": {"turn": {"id": "turn-2"}}
+            }))
+            .await;
+        client
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "thread-2",
+                    "turn": {
+                        "id": "turn-2",
+                        "status": "failed",
+                        "error": {"message": "image file size exceeds limit 32 MB"}
+                    }
+                }
+            }))
+            .await;
+
+        let outcome = driver.await.unwrap();
+        assert_eq!(outcome.status, "failed");
+        assert_eq!(outcome.completed["imageRecoveryAttempted"], json!(true));
+        assert_eq!(outcome.completed["threadReset"], json!(true));
+        assert!(client.thread_context("thread-1").await.is_none());
+        assert!(client.thread_context("thread-2").await.is_none());
+        assert_eq!(sink.errors.lock().unwrap().len(), 1);
     }
 }

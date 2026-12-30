@@ -1,3 +1,5 @@
+pub mod manuscripts;
+pub mod writing;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::{self, File},
@@ -25,7 +27,7 @@ use uuid::Uuid;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    codex_bridge::{BridgeError, CodexBridge, CodexPermissionMode, RunTurnRequest},
+    agent::{AgentRouter, BridgeError, PermissionMode, RunTurnRequest},
     translation::extract_assistant_text,
 };
 
@@ -38,11 +40,16 @@ const MAX_INLINE_ASSET_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 2000;
 const MAX_LOG_LINES: usize = 2000;
+const LARGE_LATEX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_SCANNED_IMAGE_ENTRIES: usize = 4000;
+const MAX_REPORTED_LARGE_IMAGES: usize = 20;
 const BUILD_TIMEOUT: Duration = Duration::from_secs(900);
 const EVENT_BUILD_PROGRESS: &str = "latex:build_progress";
 
 const TEXT_EXTENSIONS: &[&str] = &["tex", "bib", "cls", "sty", "bst", "txt", "md"];
 const ASSET_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "pdf", "eps"];
+const RASTER_IMAGE_EXTENSIONS: &[&str] =
+    &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +66,7 @@ struct StoredProject {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LatexProjectSummary {
+    main_file: String,
     id: String,
     name: String,
     template: String,
@@ -177,7 +185,7 @@ pub struct LatexEditRequest {
     selected_text: String,
     instruction: String,
     #[serde(default)]
-    permission_mode: CodexPermissionMode,
+    permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,7 +206,7 @@ pub struct LatexCompileFixRequest {
     diagnostics: Vec<LatexDiagnostic>,
     log: Vec<String>,
     #[serde(default)]
-    permission_mode: CodexPermissionMode,
+    permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -216,7 +224,7 @@ pub struct LatexChatRequest {
     thread_id: Option<String>,
     message: String,
     #[serde(default)]
-    permission_mode: CodexPermissionMode,
+    permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -243,6 +251,9 @@ struct ActiveBuild {
 pub struct LatexManager {
     projects_dir: PathBuf,
     cache_dir: PathBuf,
+    registration: StdMutex<()>,
+    hints: StdMutex<manuscripts::Cache>,
+    building: StdMutex<HashSet<String>>,
     active: StdMutex<HashMap<String, ActiveBuild>>,
 }
 
@@ -261,6 +272,9 @@ impl LatexManager {
         Ok(Self {
             projects_dir,
             cache_dir,
+            registration: StdMutex::new(()),
+            hints: StdMutex::new(HashMap::new()),
+            building: StdMutex::new(HashSet::new()),
             active: StdMutex::new(HashMap::new()),
         })
     }
@@ -289,6 +303,20 @@ impl LatexManager {
         Ok(root)
     }
 
+    fn protect_other_entries(&self, id: &str, path: &Path) -> Result<(), BridgeError> {
+        if self.list_project_metas()?.into_iter().any(|p| {
+            p.id != id
+                && self
+                    .project_dir_for_meta(&p)
+                    .is_ok_and(|root| root.join(&p.main_file).starts_with(path))
+        }) {
+            return Err(BridgeError::new(
+                "latex_main_file_protected",
+                "此路径包含另一篇论文的主文件",
+            ));
+        }
+        Ok(())
+    }
     fn project_dir(&self, project_id: &str) -> Result<PathBuf, BridgeError> {
         let project = self.load_meta(project_id)?;
         self.project_dir_for_meta(&project)
@@ -321,6 +349,7 @@ impl LatexManager {
     fn summary(&self, project: StoredProject) -> Result<LatexProjectSummary, BridgeError> {
         let root = self.project_dir_for_meta(&project)?;
         Ok(LatexProjectSummary {
+            main_file: project.main_file,
             id: project.id,
             name: project.name,
             template: project.template,
@@ -374,7 +403,7 @@ impl LatexManager {
             (directory, None)
         };
 
-        if let Err(error) = self.write_project_template(&directory, template) {
+        if let Err(error) = self.write_project_template(&directory, template, &name) {
             if root_path.is_some() {
                 let _ = fs::remove_dir_all(&directory);
             }
@@ -398,7 +427,12 @@ impl LatexManager {
         Ok(project)
     }
 
-    fn write_project_template(&self, directory: &Path, template: &str) -> Result<(), BridgeError> {
+    fn write_project_template(
+        &self,
+        directory: &Path,
+        template: &str,
+        name: &str,
+    ) -> Result<(), BridgeError> {
         for child in ["sections", "figures", ".build"] {
             fs::create_dir_all(directory.join(child)).map_err(|error| {
                 BridgeError::new(
@@ -422,14 +456,41 @@ impl LatexManager {
                 include_str!("../templates/latex-zh-references.bib"),
             ),
         };
+        let main_source = main_source.replace(
+            if template == "en_article" {
+                "Paper Title"
+            } else {
+                "论文标题"
+            },
+            &writing::tex_literal(name),
+        );
+        // Share the article class and fonts with the offline Chinese template.
+        let main_source = if template == "thesis" {
+            main_source
+                .replacen("[UTF8,", "[titlepage,UTF8,", 1)
+                .replace(r"\begin{document}", concat!(
+                    r"\ctexset{section={name={第,章},number=\chinese{section},format=\centering\Large\bfseries}}",
+                    "\n",r"\begin{document}"
+                ))
+                .replace(r"\maketitle", r"\maketitle
+\pagestyle{plain}")
+                .replace(r"\end{abstract}",r"\end{abstract}
+\tableofcontents
+\clearpage")
+                .replace(r"\input{sections/methods}", r"\clearpage
+\input{sections/methods}")
+        } else {
+            main_source
+        };
+        let (intro, methods) = (section_intro, section_methods);
         write_file(&directory.join("main.tex"), main_source.as_bytes())?;
         write_file(
             &directory.join("sections").join("introduction.tex"),
-            section_intro.as_bytes(),
+            intro.as_bytes(),
         )?;
         write_file(
             &directory.join("sections").join("methods.tex"),
-            section_methods.as_bytes(),
+            methods.as_bytes(),
         )?;
         write_file(&directory.join("references.bib"), references.as_bytes())
     }
@@ -448,20 +509,19 @@ impl LatexManager {
             ));
         }
         let root_text = path_to_string(&root)?;
-        for mut existing in self.list_project_metas()? {
-            if let Some(existing_root) = existing.root_path.as_deref()
-                && fs::canonicalize(existing_root)
-                    .ok()
-                    .and_then(|value| path_to_string(&value).ok())
-                    .as_deref()
-                    == Some(root_text.as_str())
-            {
-                existing.root_path = Some(root_text);
-                self.save_meta(&mut existing)?;
-                return Ok(existing);
-            }
+        let _guard = self.registration.lock().unwrap_or_else(|e| e.into_inner());
+        let mut existing = self
+            .list_project_metas()?
+            .into_iter()
+            .filter(|p| {
+                self.project_dir_for_meta(p).is_ok_and(|dir| dir == root)
+                    && safe_existing_path(&root, Path::new(&p.main_file)).is_ok_and(|f| f.is_file())
+            })
+            .collect::<Vec<_>>();
+        existing.sort_by_key(|p| p.main_file != "main.tex");
+        if let Some(p) = existing.into_iter().next() {
+            return Ok(p);
         }
-
         let folder_meta = read_project_meta(&root).ok();
         let fallback_name = root
             .file_name()
@@ -497,7 +557,7 @@ impl LatexManager {
         let template = folder_meta
             .as_ref()
             .map(|meta| meta.template.as_str())
-            .filter(|value| matches!(*value, "zh_article" | "en_article"))
+            .filter(|value| matches!(*value, "zh_article" | "en_article" | "thesis"))
             .unwrap_or("folder")
             .to_owned();
         let project = StoredProject {
@@ -545,7 +605,10 @@ impl LatexManager {
         let directory = self.project_dir_for_meta(&project)?;
         let root_path = path_to_string(&directory)?;
         let files = read_file_tree(&directory, Path::new(""))?;
-        let preview = directory.join(".build").join(PREVIEW_PDF_NAME);
+        let preview = self
+            .metadata_dir(project_id)?
+            .join(".build")
+            .join(PREVIEW_PDF_NAME);
         let pdf_path = if preview.is_file() {
             fs::canonicalize(&preview)
                 .ok()
@@ -696,7 +759,7 @@ pub fn read_latex_preview(
     manager: State<'_, Arc<LatexManager>>,
     project_id: String,
 ) -> Result<Vec<u8>, BridgeError> {
-    let project_dir = manager.project_dir(&project_id)?;
+    let project_dir = manager.metadata_dir(&project_id)?;
     let preview = project_dir.join(".build").join(PREVIEW_PDF_NAME);
     if !preview.is_file() {
         return Err(BridgeError::new(
@@ -760,7 +823,7 @@ pub fn forward_sync_latex(
     let project_dir = manager.project_dir(&project_id)?;
     let relative = validate_user_relative_path(&path)?;
     safe_existing_path(&project_dir, &relative)?;
-    let content = read_synctex_content(&project_dir)?;
+    let content = read_synctex_content(&manager.metadata_dir(&project_id)?)?;
     parse_forward_sync(&content, &wire_path(&relative), line.max(1)).ok_or_else(|| {
         BridgeError::new(
             "synctex_no_match",
@@ -784,7 +847,7 @@ pub fn reverse_sync_latex(
         ));
     }
     let project_dir = manager.project_dir(&project_id)?;
-    let content = read_synctex_content(&project_dir)?;
+    let content = read_synctex_content(&manager.metadata_dir(&project_id)?)?;
     let parsed = parse_reverse_sync(&content, page, x.max(0.0), y.max(0.0))
         .ok_or_else(|| BridgeError::new("synctex_no_match", "没有找到该 PDF 位置对应的源码"))?;
     let path = resolve_sync_source_path(&project_dir, &parsed.input_path)?;
@@ -798,7 +861,7 @@ pub fn reverse_sync_latex(
 
 #[tauri::command]
 pub async fn propose_latex_edit(
-    bridge: State<'_, Arc<CodexBridge>>,
+    bridge: State<'_, Arc<AgentRouter>>,
     manager: State<'_, Arc<LatexManager>>,
     request: LatexEditRequest,
 ) -> Result<LatexEditProposal, BridgeError> {
@@ -854,6 +917,7 @@ pub async fn propose_latex_edit(
     let outcome = bridge
         .inner()
         .run_turn(RunTurnRequest {
+            control: None,
             thread_id: None,
             workspace_id: Some(workspace_id),
             project_path: Some(project_path),
@@ -862,6 +926,7 @@ pub async fn propose_latex_edit(
             output_schema: None,
             paper_context: None,
             context_file: None,
+            developer_instructions: None,
             permission_mode: request.permission_mode,
         })
         .await?;
@@ -874,7 +939,7 @@ pub async fn propose_latex_edit(
                 .pointer("/turn/error/message")
                 .and_then(Value::as_str)
                 .filter(|message| !message.trim().is_empty())
-                .unwrap_or("Codex 没有返回可应用的修改内容");
+                .unwrap_or("Agent 没有返回可应用的修改内容");
             BridgeError::new("latex_edit_empty", detail)
         })?;
     Ok(LatexEditProposal {
@@ -888,7 +953,7 @@ pub async fn propose_latex_edit(
 
 #[tauri::command]
 pub async fn propose_latex_compile_fix(
-    bridge: State<'_, Arc<CodexBridge>>,
+    bridge: State<'_, Arc<AgentRouter>>,
     manager: State<'_, Arc<LatexManager>>,
     request: LatexCompileFixRequest,
 ) -> Result<LatexCompileFixProposal, BridgeError> {
@@ -914,6 +979,7 @@ pub async fn propose_latex_compile_fix(
     let outcome = bridge
         .inner()
         .run_turn(RunTurnRequest {
+            control: None,
             thread_id: None,
             workspace_id: Some(workspace_id),
             project_path: Some(project_path),
@@ -943,6 +1009,7 @@ pub async fn propose_latex_compile_fix(
             })),
             paper_context: None,
             context_file: None,
+            developer_instructions: None,
             permission_mode: request.permission_mode,
         })
         .await?;
@@ -954,7 +1021,7 @@ pub async fn propose_latex_compile_fix(
                 .pointer("/turn/error/message")
                 .and_then(Value::as_str)
                 .filter(|message| !message.trim().is_empty())
-                .unwrap_or("Codex 没有返回编译修复方案");
+                .unwrap_or("Agent 没有返回编译修复方案");
             BridgeError::new("latex_compile_fix_empty", detail)
         })?;
     parse_compile_fix_response(&project_dir, &response)
@@ -971,7 +1038,7 @@ pub fn apply_latex_compile_fix(
 
 #[tauri::command]
 pub async fn run_latex_chat(
-    bridge: State<'_, Arc<CodexBridge>>,
+    bridge: State<'_, Arc<AgentRouter>>,
     manager: State<'_, Arc<LatexManager>>,
     request: LatexChatRequest,
 ) -> Result<LatexChatResponse, BridgeError> {
@@ -985,16 +1052,24 @@ pub async fn run_latex_chat(
         "latex-chat-{}",
         &request.project_id[..request.project_id.len().min(44)]
     );
-    let make_request = |thread_id: Option<String>| RunTurnRequest {
-        thread_id,
-        workspace_id: Some(workspace_id.clone()),
-        project_path: Some(project_path.clone()),
-        prompt: message.to_owned(),
-        local_images: Vec::new(),
-        output_schema: None,
-        paper_context: None,
-        context_file: None,
-        permission_mode: request.permission_mode,
+    let make_request = |thread_id: Option<String>| {
+        let developer_instructions = thread_id
+            .is_none()
+            .then(|| build_latex_chat_developer_instructions(&project_dir))
+            .flatten();
+        RunTurnRequest {
+            control: None,
+            thread_id,
+            workspace_id: Some(workspace_id.clone()),
+            project_path: Some(project_path.clone()),
+            prompt: message.to_owned(),
+            local_images: Vec::new(),
+            output_schema: None,
+            paper_context: None,
+            context_file: None,
+            developer_instructions,
+            permission_mode: request.permission_mode,
+        }
     };
     let outcome = match bridge
         .inner()
@@ -1007,22 +1082,123 @@ pub async fn run_latex_chat(
         }
         Err(error) => return Err(error),
     };
-    let answer = extract_assistant_text(&outcome)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| {
-            let detail = outcome
-                .completed
-                .pointer("/turn/error/message")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or("Codex 没有返回可显示的对话内容");
-            BridgeError::new("latex_chat_empty", detail)
-        })?;
+    let answer = extract_latex_chat_answer(&outcome)?;
     Ok(LatexChatResponse {
         thread_id: outcome.thread_id,
         status: outcome.status,
         answer,
     })
+}
+
+fn extract_latex_chat_answer(outcome: &crate::agent::TurnOutcome) -> Result<String, BridgeError> {
+    let thread_reset = outcome
+        .completed
+        .get("threadReset")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if outcome.status == "failed" {
+        let raw_detail = crate::agent::codex::turn_error_message(outcome)
+            .unwrap_or_else(|| "Agent 未能完成本轮任务".to_owned());
+        let friendly = crate::agent::codex::format_friendly_turn_error(&raw_detail, thread_reset);
+        let code = if thread_reset {
+            "latex_chat_thread_reset"
+        } else {
+            "latex_chat_failed"
+        };
+        return Err(BridgeError::new(code, friendly));
+    }
+    extract_assistant_text(outcome)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| {
+            let raw_detail = crate::agent::codex::turn_error_message(outcome)
+                .unwrap_or_else(|| "Agent 没有返回可显示的对话内容".to_owned());
+            let friendly =
+                crate::agent::codex::format_friendly_turn_error(&raw_detail, thread_reset);
+            BridgeError::new("latex_chat_empty", friendly)
+        })
+}
+
+fn build_latex_chat_developer_instructions(project_dir: &Path) -> Option<String> {
+    let large_images = scan_large_latex_images(project_dir, LARGE_LATEX_IMAGE_BYTES);
+    if large_images.is_empty() {
+        return None;
+    }
+    let mut lines = String::from(
+        "本项目包含以下体积超过 10 MB 的图片文件（即使像素尺寸不大，也可能因元数据或编码方式导致体积过大）：\n",
+    );
+    for (relative_path, bytes) in &large_images {
+        let megabytes = *bytes as f64 / (1024.0 * 1024.0);
+        lines.push_str(&format!("- {relative_path}（{megabytes:.1} MB）\n"));
+    }
+    lines.push_str(
+        "查看项目图片时请遵守以下约定：\n\
+1. 切勿直接对上述大图片原路径调用 view_image，否则容易超过模型接口的单图大小上限（20–32 MB）导致请求失败。\n\
+2. 如需核对其中某张图的内容，请先将其在 .build/ 或系统临时目录中重新编码/压缩为不超过 2 MB 的临时预览图，再对临时预览图调用 view_image；绝对不要修改或覆盖项目原始图片文件。\n\
+3. 如果仅通过 .tex 源码和图注即可完成修改，无需查看原图。",
+    );
+    Some(lines)
+}
+
+fn scan_large_latex_images(project_dir: &Path, threshold_bytes: u64) -> Vec<(String, u64)> {
+    let mut found = Vec::new();
+    let mut visited = 0usize;
+    let mut stack = vec![(project_dir.to_path_buf(), PathBuf::new())];
+    while let Some((current_dir, relative_dir)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&current_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > MAX_SCANNED_IMAGE_ENTRIES {
+                break;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if name_str.starts_with('.') {
+                continue;
+            }
+            let relative = if relative_dir.as_os_str().is_empty() {
+                PathBuf::from(name_str)
+            } else {
+                relative_dir.join(name_str)
+            };
+            let path = entry.path();
+            if file_type.is_dir() {
+                stack.push((path, relative));
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let is_raster = relative
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase)
+                .is_some_and(|ext| RASTER_IMAGE_EXTENSIONS.contains(&ext.as_str()));
+            if !is_raster {
+                continue;
+            }
+            if let Ok(metadata) = entry.metadata()
+                && metadata.len() >= threshold_bytes
+            {
+                found.push((wire_path(&relative), metadata.len()));
+            }
+        }
+        if visited > MAX_SCANNED_IMAGE_ENTRIES {
+            break;
+        }
+    }
+    found.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    found.truncate(MAX_REPORTED_LARGE_IMAGES);
+    found
 }
 
 #[tauri::command]
@@ -1128,7 +1304,7 @@ fn import_project_from_archive(
     let template = packaged_meta
         .as_ref()
         .map(|meta| meta.template.as_str())
-        .filter(|template| matches!(*template, "zh_article" | "en_article"))
+        .filter(|template| matches!(*template, "zh_article" | "en_article" | "thesis"))
         .unwrap_or("zh_article")
         .to_owned();
     let fallback_name = source
@@ -1259,6 +1435,7 @@ pub fn write_latex_file(
     project_id: String,
     path: String,
     content: String,
+    expected_content: Option<String>,
 ) -> Result<(), BridgeError> {
     if content.len() as u64 > MAX_TEXT_FILE_BYTES {
         return Err(BridgeError::new(
@@ -1270,6 +1447,18 @@ pub fn write_latex_file(
     let relative = validate_user_relative_path(&path)?;
     ensure_text_extension(&relative)?;
     let absolute = safe_new_path(&project_dir, &relative)?;
+    let _guard = manager
+        .registration
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(expected) = expected_content
+        && fs::read_to_string(&absolute).ok().as_ref() != Some(&expected)
+    {
+        return Err(BridgeError::new(
+            "latex_source_changed",
+            "文件已被其他页面或外部程序修改。请先复制当前修改，再重新载入文件。",
+        ));
+    }
     write_file(&absolute, content.as_bytes())?;
     touch_project(&manager, &project_id)?;
     Ok(())
@@ -1354,6 +1543,7 @@ pub fn rename_latex_entry(
     let new_relative = validate_user_relative_path(&new_path)?;
     let old_absolute = safe_existing_path(&project_dir, &old_relative)?;
     let new_absolute = safe_new_path(&project_dir, &new_relative)?;
+    manager.protect_other_entries(&project_id, &old_absolute)?;
     let old_is_directory = old_absolute.is_dir();
     let old_is_file = old_absolute.is_file();
     if new_absolute.exists() {
@@ -1681,6 +1871,29 @@ pub async fn compile_latex_project(
     request: LatexCompileRequest,
 ) -> Result<LatexBuildResult, BridgeError> {
     let manager = manager.inner().clone();
+    let id = request.project_id.trim().to_owned();
+    if !manager
+        .building
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id.clone())
+    {
+        return Err(BridgeError::new(
+            "latex_build_in_progress",
+            "该论文正在编译",
+        ));
+    }
+    struct BuildGuard(Arc<LatexManager>, String);
+    impl Drop for BuildGuard {
+        fn drop(&mut self) {
+            self.0
+                .building
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.1);
+        }
+    }
+    let _guard = BuildGuard(manager.clone(), id);
     compile_project_impl(app, manager, request).await
 }
 
@@ -1744,7 +1957,14 @@ async fn compile_project_impl(
         }
     }
 
-    let job_dir = project_dir.join(".build").join("jobs").join(&build_id);
+    let preview_root = manager.metadata_dir(&project_id)?;
+    if wire_path(&main_relative) != manager.load_meta(&project_id)?.main_file {
+        return Err(BridgeError::new(
+            "latex_entry_changed",
+            "论文主文件已变更，请重新打开论文",
+        ));
+    }
+    let job_dir = preview_root.join(".build").join("jobs").join(&build_id);
     fs::create_dir_all(&job_dir).map_err(|error| {
         BridgeError::new(
             "latex_filesystem_error",
@@ -1872,7 +2092,7 @@ async fn compile_project_impl(
             success: false,
             cancelled: true,
             exit_code,
-            pdf_path: current_preview_path(&project_dir),
+            pdf_path: current_preview_path(&preview_root),
             diagnostics,
             log: lines,
             duration_ms,
@@ -1894,7 +2114,7 @@ async fn compile_project_impl(
             success: false,
             cancelled: false,
             exit_code,
-            pdf_path: current_preview_path(&project_dir),
+            pdf_path: current_preview_path(&preview_root),
             diagnostics,
             log: lines,
             duration_ms,
@@ -1903,7 +2123,7 @@ async fn compile_project_impl(
 
     let output_name = format!("{main_stem}.pdf");
     let compiled_pdf = job_dir.join(output_name);
-    let preview_pdf = project_dir.join(".build").join(PREVIEW_PDF_NAME);
+    let preview_pdf = preview_root.join(".build").join(PREVIEW_PDF_NAME);
     if !compiled_pdf.is_file() {
         let _ = fs::remove_dir_all(&job_dir);
         return Err(BridgeError::new(
@@ -1921,9 +2141,11 @@ async fn compile_project_impl(
         )
     })?;
     let compiled_synctex = job_dir.join(format!("{main_stem}.synctex.gz"));
-    let preview_synctex = project_dir.join(".build").join(PREVIEW_SYNCTEX_NAME);
+    let preview_synctex = preview_root.join(".build").join(PREVIEW_SYNCTEX_NAME);
     if compiled_synctex.is_file() {
-        let _ = fs::copy(&compiled_synctex, &preview_synctex);
+        if fs::copy(&compiled_synctex, &preview_synctex).is_err() {
+            let _ = fs::remove_file(&preview_synctex);
+        }
     } else {
         let _ = fs::remove_file(&preview_synctex);
     }
@@ -1935,7 +2157,7 @@ async fn compile_project_impl(
         success: true,
         cancelled: false,
         exit_code,
-        pdf_path: current_preview_path(&project_dir),
+        pdf_path: current_preview_path(&preview_root),
         diagnostics,
         log: lines,
         duration_ms,
@@ -1962,8 +2184,10 @@ fn collect_completion_context(
     })?;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".build"
-            || name.starts_with('.')
+        if matches!(
+            name.as_str(),
+            ".build" | "node_modules" | "__pycache__" | "target"
+        ) || name.starts_with('.')
             || (relative.as_os_str().is_empty() && name == "project.json")
         {
             continue;
@@ -2322,8 +2546,10 @@ fn collect_text_files(
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".build"
-            || name.starts_with('.')
+        if matches!(
+            name.as_str(),
+            ".build" | "node_modules" | "__pycache__" | "target"
+        ) || name.starts_with('.')
             || (relative.as_os_str().is_empty() && name == "project.json")
         {
             continue;
@@ -2418,14 +2644,14 @@ fn parse_compile_fix_response(
     let cleaned = clean_latex_edit_replacement(response);
     let start = cleaned
         .find('{')
-        .ok_or_else(|| BridgeError::new("latex_compile_fix_invalid", "Codex 没有返回有效 JSON"))?;
+        .ok_or_else(|| BridgeError::new("latex_compile_fix_invalid", "Agent 没有返回有效 JSON"))?;
     let end = cleaned
         .rfind('}')
-        .ok_or_else(|| BridgeError::new("latex_compile_fix_invalid", "Codex 没有返回完整 JSON"))?;
+        .ok_or_else(|| BridgeError::new("latex_compile_fix_invalid", "Agent 没有返回完整 JSON"))?;
     if end < start {
         return Err(BridgeError::new(
             "latex_compile_fix_invalid",
-            "Codex 返回的 JSON 不完整",
+            "Agent 返回的 JSON 不完整",
         ));
     }
     let raw: RawCompileFixResponse =
@@ -2438,13 +2664,13 @@ fn parse_compile_fix_response(
     if raw.edits.is_empty() {
         return Err(BridgeError::new(
             "latex_compile_fix_empty",
-            "Codex 没有给出可应用的源码修改",
+            "Agent 没有给出可应用的源码修改",
         ));
     }
     if raw.edits.len() > 20 {
         return Err(BridgeError::new(
             "latex_compile_fix_too_many",
-            "Codex 返回的修改项过多",
+            "Agent 返回的修改项过多",
         ));
     }
     let mut edits = Vec::new();
@@ -2480,14 +2706,14 @@ fn parse_compile_fix_response(
     if edits.is_empty() {
         return Err(BridgeError::new(
             "latex_compile_fix_empty",
-            "Codex 返回的修改与当前源码相同",
+            "Agent 返回的修改与当前源码相同",
         ));
     }
     validate_non_overlapping_edits(&edits)?;
     let summary = raw.summary.trim();
     Ok(LatexCompileFixProposal {
         summary: if summary.is_empty() {
-            "Codex 已生成编译修复".to_owned()
+            "Agent 已生成编译修复".to_owned()
         } else {
             summary.to_owned()
         },
@@ -2734,7 +2960,32 @@ fn is_importable_extension(relative: &Path) -> bool {
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    TEXT_EXTENSIONS.contains(&extension.as_str()) || ASSET_EXTENSIONS.contains(&extension.as_str())
+    TEXT_EXTENSIONS.contains(&extension.as_str())
+        || ASSET_EXTENSIONS.contains(&extension.as_str())
+        || matches!(
+            extension.as_str(),
+            "csv"
+                | "tsv"
+                | "json"
+                | "xlsx"
+                | "dat"
+                | "parquet"
+                | "npy"
+                | "npz"
+                | "mat"
+                | "h5"
+                | "hdf5"
+                | "py"
+                | "r"
+                | "m"
+                | "ipynb"
+                | "jl"
+                | "svg"
+                | "tiff"
+                | "tif"
+                | "otf"
+                | "ttf"
+        )
 }
 
 fn export_directory<W: Write + io::Seek>(
@@ -2759,8 +3010,10 @@ fn export_directory<W: Write + io::Seek>(
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".build"
-            || name.starts_with('.')
+        if matches!(
+            name.as_str(),
+            ".build" | "node_modules" | "__pycache__" | "target"
+        ) || name.starts_with('.')
             || (relative.as_os_str().is_empty() && name == "project.json")
         {
             continue;
@@ -2841,18 +3094,31 @@ fn prepare_archive_destination(
 }
 
 fn first_tex_file(project_dir: &Path) -> Option<String> {
-    fn visit(nodes: &[LatexFileNode]) -> Option<String> {
+    fn visit(
+        root: &Path,
+        nodes: &[LatexFileNode],
+        fallback: &mut Option<String>,
+    ) -> Option<String> {
         for node in nodes {
             if node.kind == "file" && node.name.to_ascii_lowercase().ends_with(".tex") {
-                return Some(node.path.clone());
+                fallback.get_or_insert_with(|| node.path.clone());
+                if manuscripts::is_entry(&root.join(&node.path)) {
+                    return Some(node.path.clone());
+                }
             }
-            if let Some(found) = visit(&node.children) {
+            if let Some(found) = visit(root, &node.children, fallback) {
                 return Some(found);
             }
         }
         None
     }
-    visit(&read_file_tree(project_dir, Path::new("")).ok()?)
+    let mut fallback = None;
+    visit(
+        project_dir,
+        &read_file_tree(project_dir, Path::new("")).ok()?,
+        &mut fallback,
+    )
+    .or(fallback)
 }
 
 fn read_project_meta(directory: &Path) -> Result<StoredProject, BridgeError> {
@@ -2937,6 +3203,7 @@ fn delete_entries_internal(
     for (wire, relative) in entries {
         let absolute = safe_existing_path(&project_dir, &relative)?;
         let is_directory = absolute.is_dir();
+        manager.protect_other_entries(project_id, &absolute)?;
         if wire == meta.main_file || (is_directory && path_contains(&meta.main_file, &wire)) {
             return Err(BridgeError::new(
                 "latex_main_file_protected",
@@ -2986,6 +3253,7 @@ fn move_entries_internal(
     for (old_wire, relative) in entries {
         let old_absolute = safe_existing_path(&project_dir, &relative)?;
         let is_directory = old_absolute.is_dir();
+        manager.protect_other_entries(project_id, &old_absolute)?;
         if old_wire == meta.main_file || (is_directory && path_contains(&meta.main_file, &old_wire))
         {
             return Err(BridgeError::new(
@@ -3329,8 +3597,10 @@ fn find_duplicate_asset_in_dir(
         .flatten()
     {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".build"
-            || name.starts_with('.')
+        if matches!(
+            name.as_str(),
+            ".build" | "node_modules" | "__pycache__" | "target"
+        ) || name.starts_with('.')
             || (relative.as_os_str().is_empty() && name == "project.json")
         {
             continue;
@@ -3458,8 +3728,10 @@ fn collect_reference_files(
         .flatten()
     {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".build"
-            || name.starts_with('.')
+        if matches!(
+            name.as_str(),
+            ".build" | "node_modules" | "__pycache__" | "target"
+        ) || name.starts_with('.')
             || (relative.as_os_str().is_empty() && name == "project.json")
         {
             continue;
@@ -3719,8 +3991,10 @@ fn read_file_tree(directory: &Path, relative: &Path) -> Result<Vec<LatexFileNode
     let mut items = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".build"
-            || name.starts_with('.')
+        if matches!(
+            name.as_str(),
+            ".build" | "node_modules" | "__pycache__" | "target"
+        ) || name.starts_with('.')
             || (relative.as_os_str().is_empty() && name == "project.json")
         {
             continue;
@@ -3876,7 +4150,7 @@ fn open_directory_in_file_manager(directory: &Path) -> Result<(), BridgeError> {
 
 fn validate_template(template: &str) -> Result<&str, BridgeError> {
     match template {
-        "zh_article" | "en_article" => Ok(template),
+        "zh_article" | "en_article" | "thesis" => Ok(template),
         _ => Err(BridgeError::new(
             "invalid_latex_template",
             "不支持该 LaTeX 模板",
@@ -3888,6 +4162,10 @@ fn validate_user_relative_path(raw_path: &str) -> Result<PathBuf, BridgeError> {
     let normalized = raw_path.trim().replace('\\', "/");
     if normalized.is_empty() {
         return Err(BridgeError::new("invalid_latex_path", "路径不能为空"));
+    }
+    // Unix Path components treat Windows drive prefixes as ordinary names.
+    if matches!(normalized.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) {
+        return Err(BridgeError::new("invalid_latex_path", "路径不能包含盘符"));
     }
     let path = PathBuf::from(&normalized);
     let mut clean = PathBuf::new();
@@ -4429,6 +4707,7 @@ mod tests {
         )
         .unwrap();
 
+        fs::write(project_dir.join("data.csv"), b"time,x").unwrap();
         let archive = root.join("roundtrip.texproj.zip");
         export_project_to_path(&manager, &project.id, &archive.to_string_lossy()).unwrap();
         let imported = import_project_from_archive(
@@ -4448,6 +4727,7 @@ mod tests {
             fs::read(imported_dir.join("figures").join("chart.png")).unwrap(),
             b"png-data"
         );
+        assert_eq!(fs::read(imported_dir.join("data.csv")).unwrap(), b"time,x");
         assert!(!imported_dir.join(".build").exists());
         fs::remove_dir_all(&root).unwrap();
     }
@@ -4823,5 +5103,51 @@ h1,15:4661700,10961354:0,0,0
         assert!(updated.starts_with("\\documentclass{ctexart}\n"));
         assert!(updated.contains("\\end{document}"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn large_latex_images_are_scanned_for_developer_instructions_while_skipping_build_dir() {
+        let root = std::env::temp_dir().join(format!("scibento-latex-img-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("figures")).unwrap();
+        fs::create_dir_all(root.join(".build")).unwrap();
+        fs::write(root.join("figures/small.png"), b"tiny").unwrap();
+        let build_file = File::create(root.join(".build/huge.png")).unwrap();
+        build_file.set_len(12 * 1024 * 1024).unwrap();
+        assert!(build_latex_chat_developer_instructions(&root).is_none());
+
+        let big_figure = File::create(root.join("figures/monitoring_workflow.jpg")).unwrap();
+        big_figure.set_len(37 * 1024 * 1024).unwrap();
+        let instructions = build_latex_chat_developer_instructions(&root).unwrap();
+        assert!(instructions.contains("figures/monitoring_workflow.jpg"));
+        assert!(instructions.contains("37.0 MB"));
+        assert!(!instructions.contains(".build/huge.png"));
+        assert!(!instructions.contains("small.png"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn failed_latex_chat_turn_returns_formatted_error_even_with_prior_agent_messages() {
+        let outcome = crate::agent::TurnOutcome {
+            thread_id: "thread-1".into(),
+            turn_id: "turn-1".into(),
+            status: "failed".into(),
+            completed: json!({
+                "threadReset": true,
+                "turn": {
+                    "id": "turn-1",
+                    "status": "failed",
+                    "items": [
+                        {"type": "agentMessage", "id": "1", "text": "我会先核对流程图内容"}
+                    ],
+                    "error": {
+                        "message": r#"{"error":{"message":"input[32].output[0]: image file size exceeds limit 32 MB","type":"invalid_request_error"}}"#
+                    }
+                }
+            }),
+        };
+        let error = extract_latex_chat_answer(&outcome).unwrap_err();
+        assert_eq!(error.code, "latex_chat_thread_reset");
+        assert!(error.message.contains("单图大小限制"));
+        assert!(error.message.contains("当前会话已自动重置"));
     }
 }

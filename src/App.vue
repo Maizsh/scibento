@@ -1,51 +1,82 @@
 <script setup lang="ts">
 import {
+  papers,
+  updatePaper,
+  refreshPapers,
+  destination,
+  insertion,
+  type Paper,
+} from "./composables/useWriting";
+import { vModal } from "@/composables/modal";
+import {
   computed,
   defineAsyncComponent,
   nextTick,
   onMounted,
   onUnmounted,
   ref,
-  type Component,
 } from "vue";
+
 import { invoke } from "@tauri-apps/api/core";
-import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import WindowTitleBar from "./layout/WindowTitleBar.vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { watch } from "vue";
 import {
-  ArrowUp,
-  Blocks,
-  BookOpen,
-  ChartColumn,
-  ChartLine,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  CircleAlert,
-  Copy,
-  FilePenLine,
-  FolderOpen,
-  Info,
-  LoaderCircle,
-  Mail,
-  MessageSquareText,
-  Minus,
-  Monitor,
-  NotebookPen,
-  PanelLeft,
-  PanelRight,
-  PenLine,
-  Plus,
-  Presentation,
-  Search,
-  Settings,
-  ShieldCheck,
-  Square,
-  SquareTerminal,
-  Users,
-  X,
-} from "lucide-vue-next";
-import { Button } from "@/components/ui/button";
+  approvalOwner,
+  pageKey,
+  isResolvingDocument,
+  sessionForPage,
+} from "./composables/agentPages";
+import { useDocumentTabs } from "./composables/useDocumentTabs";
+import { save, open as chooseFile } from "@tauri-apps/plugin-dialog";
+import { chooseRoot, loadCatalog } from "./composables/useResearch";
+import {
+  actions,
+  home,
+  library,
+  stored,
+  type Tab,
+} from "./composables/useWorkspaceTabs";
+import {
+  pendingEntry,
+  norm,
+  discover,
+  directEntry,
+  change,
+  type WorkItem,
+} from "./composables/useProjectWork";
+import AppSidebar from "./layout/AppSidebar.vue";
+import WorkspaceTabs from "./layout/WorkspaceTabs.vue";
+import CommandPalette from "./layout/CommandPalette.vue";
+import HomeWorkspace from "./features/home/HomeWorkspace.vue";
+import ResourcePreview from "./features/library/ResourcePreview.vue";
+import { Plus, Archive, Star, History, X, PenLine } from "lucide-vue-next";
+import TurnComposer from "./features/codex/TurnComposer.vue";
+import ArtifactCards from "./features/artifacts/ArtifactCards.vue";
+import ArtifactDetail from "./features/artifacts/ArtifactDetail.vue";
+import {
+  history as outcomes,
+  detail,
+  selected,
+  refreshHistory,
+  type Version,
+} from "./features/artifacts/history";
+import ResourceLibrary from "./features/library/ResourceLibrary.vue";
+import Organizer from "./features/library/Organizer.vue";
+import ResourcePicker from "./features/library/ResourcePicker.vue";
+import ProjectDialog from "./features/library/ProjectDialog.vue";
+import {
+  activeProjects,
+  assets,
+  canLaunch,
+  connectResearch,
+  draft,
+  editProject,
+  notice,
+  report,
+  type Asset,
+} from "./composables/useResearch";
 import CodexWorkspace from "./features/codex/CodexWorkspace.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import { initAppearance } from "./composables/useAppearance";
@@ -55,10 +86,6 @@ const PaperWorkspace = defineAsyncComponent(
 const LatexWorkspace = defineAsyncComponent(
   () => import("./features/latex/LatexWorkspace.vue"),
 );
-const PresentationWorkspace = defineAsyncComponent(
-  () => import("./features/presentation/PresentationWorkspace.vue"),
-);
-
 interface ProgressPayload {
   step_text: string;
   thread_id?: string | null;
@@ -70,6 +97,29 @@ interface DeltaPayload {
   kind: string;
   thread_id?: string | null;
   workspace_id?: string | null;
+}
+
+function approvalText(summary: string) {
+  const actions: Record<string, string> = {
+    register_artifact: "登记科研成果并关联本轮文件",
+    edit_resource: "修改项目中的原始文件",
+    manage_resources: "合并或拆分程序资源",
+    update_library: "更新项目资源库记录",
+    get_project_context: "查看项目上下文",
+    list_project_files: "列出项目文件",
+    search_resources: "搜索项目资源",
+    read_resource: "读取资源内容",
+    inspect_artifact: "查看成果来源与文件",
+    list_artifacts: "列出项目成果",
+    get_history: "查看会话任务记录",
+  };
+  const name =
+    /^本地科研工具请求确认 · Allow the scibento MCP server to run tool "([a-z_]+)"[?]$/.exec(
+      summary,
+    )?.[1];
+  return name && Object.prototype.hasOwnProperty.call(actions, name)
+    ? "允许 Agent " + actions[name] + "？"
+    : summary;
 }
 
 interface ApprovalNeededPayload {
@@ -94,40 +144,17 @@ interface TurnOutcome {
   completed: unknown;
 }
 
-interface ApprovalItem {
-  requestId: string;
-  humanSummary: string;
-  busy: boolean;
-  sessionId?: string;
-  threadId?: string | null;
-}
-
-type ModeId =
-  | "codex"
-  | "paper"
-  | "analysis"
-  | "notebook"
-  | "writing"
-  | "slides"
-  | "charts"
-  | "mail"
-  | "collab"
-  | "plugins";
-
+import { newPermissions } from "./features/codex/permissions";
+import type {
+  ApprovalItem,
+  Activity,
+  ActivityGroup,
+} from "./features/codex/permissions";
 type CodexPermissionMode =
   | "default"
   | "read-only"
   | "workspace"
   | "danger-full-access";
-
-interface ModeItem {
-  id: ModeId;
-  label: string;
-  question: string;
-  placeholder: string;
-  action: string;
-  icon: Component;
-}
 
 type EventKind =
   | "user"
@@ -138,6 +165,8 @@ type EventKind =
   | "error";
 
 interface LogEntry {
+  activity?: ActivityGroup;
+  run?: string;
   id: number;
   kind: EventKind;
   message: string;
@@ -145,126 +174,82 @@ interface LogEntry {
 }
 
 interface SessionItem {
+  page: Tab;
+  reuse?: string;
+  revise?: boolean;
+  project: string;
+  localPath: string;
+  isolated: boolean;
+  program?: string;
+  references: Asset[];
   id: string;
-  modeId: ModeId;
+  modeId: string;
+  favorite?: boolean;
+  archived?: boolean;
   title: string;
   threadId: string | null;
   turnId: string | null;
-  status: "idle" | "running" | "completed" | "error";
+  status: "idle" | "running" | "completed" | "interrupted" | "error";
   streamEventId: number | null;
   events: LogEntry[];
 }
 
-const modes: ModeItem[] = [
-  {
-    id: "codex",
-    label: "Codex",
-    question: "想让 Codex 做什么？",
-    placeholder: "描述任务、上下文与期望输出，Codex 会在工作区中执行",
-    action: "交给 Codex",
-    icon: SquareTerminal,
-  },
-  {
-    id: "paper",
-    label: "读论文",
-    question: "想读懂哪篇论文？",
-    placeholder: "粘贴论文内容或概括研究问题，提炼方法与结论",
-    action: "开始阅读",
-    icon: BookOpen,
-  },
-  {
-    id: "analysis",
-    label: "数据分析",
-    question: "想分析哪组数据？",
-    placeholder: "描述数据结构、变量和分析目标，生成分析方案",
-    action: "生成分析方案",
-    icon: ChartColumn,
-  },
-  {
-    id: "notebook",
-    label: "本子写作",
-    question: "想推进哪部分本子？",
-    placeholder: "说明研究背景、核心假说和章节目标，生成本子草稿",
-    action: "开始写作",
-    icon: NotebookPen,
-  },
-  {
-    id: "writing",
-    label: "论文写作",
-    question: "正在写哪篇论文？",
-    placeholder: "在 LaTeX 工作区中编辑、编译并预览论文",
-    action: "开始写作",
-    icon: FilePenLine,
-  },
-  {
-    id: "slides",
-    label: "PPT 与海报",
-    question: "想制作什么演示？",
-    placeholder: "描述汇报主题、受众和页数，生成演示结构",
-    action: "生成大纲",
-    icon: Presentation,
-  },
-  {
-    id: "charts",
-    label: "数据与图表",
-    question: "想绘制什么图表？",
-    placeholder: "描述数据、变量和图表目标，生成高分辨率图表",
-    action: "生成图表",
-    icon: ChartLine,
-  },
-  {
-    id: "mail",
-    label: "邮件",
-    question: "想撰写哪封邮件？",
-    placeholder: "说明收件人、沟通目的和语气，生成邮件草稿",
-    action: "生成邮件",
-    icon: Mail,
-  },
-  {
-    id: "collab",
-    label: "共创",
-    question: "想一起推进什么想法？",
-    placeholder: "描述需要讨论的问题和已有思路，开始共创",
-    action: "开始共创",
-    icon: Users,
-  },
-  {
-    id: "plugins",
-    label: "插件",
-    question: "想启用什么能力？",
-    placeholder: "描述需要扩展的工作流或工具能力",
-    action: "查找能力",
-    icon: Blocks,
-  },
-];
-
-const availableModeIds = new Set<ModeId>(["codex", "paper", "writing", "slides"]);
-
-function isModeAvailable(modeId: ModeId): boolean {
-  return availableModeIds.has(modeId);
-}
-
 const desktopRuntime = "__TAURI_INTERNALS__" in window;
-const promptElement = ref<HTMLTextAreaElement | null>(null);
 const codexWorkspace = ref<InstanceType<typeof CodexWorkspace> | null>(null);
-const searchInput = ref<HTMLInputElement | null>(null);
-const prompt = ref("");
-const selectedProjectPath = ref(
-  window.localStorage.getItem("scibento.codexProject") ?? "",
-);
-const runtimeReady = ref(false);
+
+const tabBar = ref<InstanceType<typeof WorkspaceTabs>>();
+const libraryView = ref<InstanceType<typeof ResourceLibrary> | null>(null);
+const scope = ref("");
+const sidebarState = stored<Record<string, boolean>>("agent.open", {});
+const lastChat = stored<Record<string, string>>("agent.last", {});
+const historyOpen = ref(false);
+const panel = computed({
+  get: () => !!sidebarState.value[pageKey(current.value)],
+  set: (open: boolean) => {
+    sidebarState.value[pageKey(current.value)] = open;
+    if (!open) historyOpen.value = false;
+  },
+});
+const picking = ref(false);
+const organizing = ref<{ scope: string; initial?: string }>();
+
 const statusText = ref(desktopRuntime ? "桥接待命" : "桌面核心");
 const approvals = ref<ApprovalItem[]>([]);
-const inspectorTab = ref<"approval" | "session">("approval");
-const inspectorVisible = ref(false);
-const sidebarVisible = ref(true);
-const searchOpen = ref(false);
-const searchQuery = ref("");
-const projectExpanded = ref(true);
-const quickMenuOpen = ref(false);
+const editor = ref<InstanceType<typeof TurnComposer>>();
+const pending = computed(() =>
+  approvals.value.filter((a) =>
+    a.sessionId
+      ? a.sessionId === activeSessionId.value
+      : a.pageKey === pageKey(current.value),
+  ),
+);
+const pickingOffset = ref<number>();
+function mention(offset: number) {
+  pickingOffset.value = offset;
+  picking.value = true;
+}
+function removeMention(id: string) {
+  const s = activeSession.value;
+  s.references = s.references.filter((a) => a.id !== id);
+}
+function showApproval() {
+  const first = approvals.value[0];
+  const target = first
+    ? sessions.value.find((s) => s.id === first.sessionId)
+    : sessions.value.find((s) => s.status === "running");
+  if (target) selectSession(target);
+  else {
+    const source = tabs.value.find(
+      (t) => pageKey(t) === approvals.value[0]?.pageKey,
+    );
+    if (source) go(source);
+    panel.value = true;
+    historyOpen.value = false;
+  }
+  nextTick(() => codexWorkspace.value?.reveal());
+}
 const settingsOpen = ref(false);
-const isMaximized = ref(false);
-const activeModeId = ref<ModeId>("codex");
+
 const savedPermissionMode = window.localStorage.getItem(
   "scibento.codexPermissionMode",
 );
@@ -276,63 +261,51 @@ const codexPermissionMode = ref<CodexPermissionMode>(
     : "default",
 );
 let nextEventId = 1;
-let nextSessionId = 1;
-let appWindow: ReturnType<typeof getCurrentWindow> | null = null;
-const sessions = ref<SessionItem[]>([createSession("codex")]);
+
+const sessions = ref<SessionItem[]>([createSession(home)]);
 const activeSessionId = ref(sessions.value[0].id);
 const unlisteners: UnlistenFn[] = [];
 
-const activeMode = computed(
-  () => modes.find((mode) => mode.id === activeModeId.value) ?? modes[0],
-);
 const activeSession = computed(
-  () => sessions.value.find((session) => session.id === activeSessionId.value) ?? sessions.value[0],
+  () =>
+    sessions.value.find((session) => session.id === activeSessionId.value) ??
+    sessions.value[0],
 );
-const activePermissionMode = computed<CodexPermissionMode>({
-  get: () => codexPermissionMode.value,
-  set: (value) => {
-    codexPermissionMode.value = value;
-    window.localStorage.setItem("scibento.codexPermissionMode", value);
-  },
+// Elevated access belongs to this session only and is never restored on launch.
+const permissions = ref<Record<string, ReturnType<typeof newPermissions>>>({});
+const access = computed(() => {
+  const id = activeSession.value.id;
+  permissions.value[id] ??= newPermissions();
+  return permissions.value[id];
 });
-const running = computed(() => activeSession.value.status === "running");
-const anySessionRunning = computed(() =>
-  sessions.value.some((session) => session.status === "running"),
-);
-const canRun = computed(() => prompt.value.trim().length > 0 && !running.value);
-const pendingApprovalCount = computed(() => approvals.value.length);
-const currentSessionIndex = computed(() =>
-  sessions.value.findIndex((session) => session.id === activeSessionId.value),
-);
-const canNavigateBack = computed(
-  () => currentSessionIndex.value < sessions.value.length - 1,
-);
-const canNavigateForward = computed(
-  () => currentSessionIndex.value > 0,
-);
-const filteredSessions = computed(() => {
-  const query = searchQuery.value.trim().toLowerCase();
-  if (!query) {
-    return sessions.value;
+const operations = ref<Record<string, { id: string; stopping: boolean }>>({});
+async function stopTurn() {
+  const session = activeSession.value;
+  const op = operations.value[session.id];
+  if (!op || op.stopping) return;
+  op.stopping = true;
+  try {
+    await invoke("stop_agent_turn", { operationId: op.id });
+  } catch (e) {
+    if (operations.value[session.id] === op) {
+      op.stopping = false;
+      report(e);
+    }
   }
-  return sessions.value.filter(
-    (session) =>
-      session.title.toLowerCase().includes(query) ||
-      sessionStatusLabel(session.status).toLowerCase().includes(query),
-  );
-});
-
-function routeSessionMode(modeId: ModeId): ModeId {
-  return modeId === "paper" || modeId === "writing" || modeId === "slides"
-    ? "codex"
-    : modeId;
 }
-
-function createSession(modeId: ModeId = "codex"): SessionItem {
-  const id = `session-${Date.now()}-${nextSessionId++}`;
+const running = computed(() => activeSession.value.status === "running");
+const pendingApprovalCount = computed(() => approvals.value.length);
+function createSession(page: Tab, project = page.project || ""): SessionItem {
+  const id = "session-" + crypto.randomUUID();
   return {
     id,
-    modeId: routeSessionMode(modeId),
+    modeId: page.kind,
+    page: { ...page },
+    program: page.program,
+    project,
+    localPath: "",
+    isolated: false,
+    references: [],
     title: "新会话",
     threadId: null,
     turnId: null,
@@ -377,40 +350,24 @@ function errorCode(error: unknown): string | null {
   return null;
 }
 
-function shortId(value: string | null): string {
-  return value ? value.slice(0, 8) : "—";
-}
-
 function sessionStatusLabel(status: SessionItem["status"]): string {
   const labels: Record<SessionItem["status"], string> = {
     idle: "待命",
     running: "运行中",
+    interrupted: "已停止",
     completed: "已完成",
     error: "未完成",
   };
   return labels[status];
 }
 
-function appendEvent(
-  session: SessionItem,
-  kind: EventKind,
-  message: string,
-) {
+function appendEvent(session: SessionItem, kind: EventKind, message: string) {
   session.events.push({
     id: nextEventId++,
     kind,
     message,
     time: timeLabel(),
   });
-  if (session.id === activeSessionId.value) {
-    void nextTick(() => {
-      document
-        .querySelectorAll<HTMLElement>(".event-stream, .codex-event-stream")
-        .forEach((stream) => {
-          stream.scrollTop = stream.scrollHeight;
-        });
-    });
-  }
 }
 
 function addEvent(kind: EventKind, message: string) {
@@ -427,15 +384,6 @@ function appendAssistantDelta(session: SessionItem, delta: string) {
     );
     if (existing) {
       existing.message += delta;
-      if (session.id === activeSessionId.value) {
-        void nextTick(() => {
-          document
-            .querySelectorAll<HTMLElement>(".codex-event-stream")
-            .forEach((stream) => {
-              stream.scrollTop = stream.scrollHeight;
-            });
-        });
-      }
       return;
     }
   }
@@ -449,45 +397,29 @@ function appendAssistantDelta(session: SessionItem, delta: string) {
   });
 }
 
-function finishAssistantStream(
-  session: SessionItem,
-  messages: string[],
-) {
-  if (session.streamEventId === null) {
-    for (const message of messages) {
-      appendEvent(session, "assistant", message);
-    }
-    return;
-  }
-  const streamed = session.events.find(
-    (event) => event.id === session.streamEventId,
-  );
+function finishAssistantStream(session: SessionItem, messages: string[]) {
   session.streamEventId = null;
-  if (!messages.length || !streamed) {
-    return;
-  }
-  streamed.message = messages[0];
-  for (const message of messages.slice(1)) {
-    appendEvent(session, "assistant", message);
-  }
+  const lastUser = session.events.map((e) => e.kind).lastIndexOf("user");
+  const replies = session.events
+    .slice(lastUser + 1)
+    .filter((e) => e.kind === "assistant");
+  if (!replies.length)
+    for (const msg of messages) appendEvent(session, "assistant", msg);
+  else if (messages.length === replies.length)
+    messages.forEach((msg, i) => (replies[i].message = msg));
 }
 
 function sessionForThread(threadId?: string | null): SessionItem | null {
   if (!threadId) {
     return null;
   }
-  const existing = sessions.value.find((session) => session.threadId === threadId);
+  const existing = sessions.value.find(
+    (session) => session.threadId === threadId,
+  );
   if (existing) {
     return existing;
   }
-  const pending = sessions.value.filter(
-    (session) => session.status === "running" && !session.threadId,
-  );
-  if (pending.length !== 1) {
-    return null;
-  }
-  pending[0].threadId = threadId;
-  return pending[0];
+  return null;
 }
 
 function eventSession(
@@ -507,68 +439,7 @@ function eventSession(
   if (threadId) {
     return sessionForThread(threadId);
   }
-  if (activeSession.value.status === "running") {
-    return activeSession.value;
-  }
-  const pending = sessions.value.filter((session) => session.status === "running");
-  return pending.length === 1 ? pending[0] : null;
-}
-
-function eventIcon(kind: EventKind): Component {
-  const icons: Record<EventKind, Component> = {
-    user: PenLine,
-    assistant: MessageSquareText,
-    progress: ChartLine,
-    system: SquareTerminal,
-    complete: Check,
-    error: CircleAlert,
-  };
-  return icons[kind];
-}
-
-async function syncMaximizedState() {
-  if (!appWindow) {
-    return;
-  }
-  try {
-    isMaximized.value = await appWindow.isMaximized();
-  } catch {
-    isMaximized.value = false;
-  }
-}
-
-async function minimizeWindow() {
-  if (!appWindow) {
-    return;
-  }
-  try {
-    await appWindow.minimize();
-  } catch (error) {
-    addEvent("error", errorMessage(error));
-  }
-}
-
-async function toggleMaximizeWindow() {
-  if (!appWindow) {
-    return;
-  }
-  try {
-    await appWindow.toggleMaximize();
-    await syncMaximizedState();
-  } catch (error) {
-    addEvent("error", errorMessage(error));
-  }
-}
-
-async function closeWindow() {
-  if (!appWindow) {
-    return;
-  }
-  try {
-    await appWindow.close();
-  } catch (error) {
-    addEvent("error", errorMessage(error));
-  }
+  return null;
 }
 
 async function registerEvents(): Promise<void> {
@@ -577,6 +448,31 @@ async function registerEvents(): Promise<void> {
   }
 
   unlisteners.push(
+    await listen<Activity & { workspace_id: string; thread_id: string }>(
+      "turn:activity",
+      ({ payload: a }) => {
+        const session = eventSession(a.workspace_id, a.thread_id);
+        if (!session || session.status !== "running") return;
+        let entry = session.events.find(
+          (e) => e.activity && !e.activity.finished,
+        );
+        if (!entry) {
+          appendEvent(session, "progress", "");
+          entry = session.events[session.events.length - 1];
+          entry.activity = { started: Date.now(), items: [] };
+        }
+        const items = entry.activity!.items;
+        const previous = [...items]
+          .reverse()
+          .find(
+            (x) =>
+              x.kind === a.kind && x.id === a.id && x.status === "inProgress",
+          );
+        if (previous)
+          Object.assign(previous, a, { title: a.title || previous.title });
+        else items.push(a);
+      },
+    ),
     await listen<ProgressPayload>("turn:progress", (event) => {
       const step = event.payload.step_text;
       const target = eventSession(
@@ -586,7 +482,8 @@ async function registerEvents(): Promise<void> {
       if (!target) {
         return;
       }
-      appendEvent(target, "progress", step);
+      if (!step.startsWith("Codex · ")) appendEvent(target, "progress", step);
+      if (step === "Codex · agentMessage") target.streamEventId = null;
       if (target.id === activeSessionId.value) {
         statusText.value = step;
       }
@@ -604,30 +501,31 @@ async function registerEvents(): Promise<void> {
       }
     }),
     await listen<ApprovalNeededPayload>("turn:approval_needed", (event) => {
-      const target =
-        eventSession(
-          event.payload.workspace_id,
-          event.payload.thread_id,
-        ) ??
-        (event.payload.thread_id ? null : activeSession.value);
+      const target = eventSession(
+        event.payload.workspace_id,
+        event.payload.thread_id,
+      );
       const approval: ApprovalItem = {
         requestId: event.payload.request_id,
-        humanSummary: event.payload.human_summary,
+        humanSummary: approvalText(event.payload.human_summary),
         busy: false,
         sessionId: target?.id,
+        pageKey: pageKey(
+          approvalOwner(event.payload.workspace_id, tabs.value) ??
+            current.value,
+        ),
+
         threadId: event.payload.thread_id,
       };
       approvals.value = [
         approval,
-        ...approvals.value.filter((item) => item.requestId !== approval.requestId),
+        ...approvals.value.filter(
+          (item) => item.requestId !== approval.requestId,
+        ),
       ];
-      inspectorTab.value = "approval";
-      inspectorVisible.value = true;
+
       if (target?.id === activeSessionId.value) {
         statusText.value = "等待审批";
-      }
-      if (target) {
-        appendEvent(target, "system", approval.humanSummary);
       }
     }),
     await listen<FriendlyErrorPayload>("turn:friendly_error", (event) => {
@@ -647,195 +545,821 @@ async function registerEvents(): Promise<void> {
       newSession();
     }),
     await listen("menu:toggle_inspector", () => {
-      inspectorVisible.value = !inspectorVisible.value;
+      showApproval();
     }),
   );
-  runtimeReady.value = true;
 }
 
-function handleWindowKeydown(event: KeyboardEvent) {
-  const shortcut = event.ctrlKey || event.metaKey;
-  const key = event.key.toLowerCase();
-  if (shortcut && key === "n") {
-    event.preventDefault();
-    newSession();
+const sidebarVisible = stored("sidebar", true),
+  left = stored("left", 222),
+  right = stored("right", 380);
+const menu = ref(false),
+  palette = ref(false),
+  focus = ref(false);
+const {
+  tabs,
+  current,
+  go,
+  recent,
+  past,
+  future,
+  travel,
+  close,
+  others,
+  pin,
+  move,
+  docTabs,
+  dirty,
+  paperView,
+  latexView,
+  activeModeId,
+  activeFile,
+  documentRef,
+  openExisting,
+  openDocument,
+  openManuscript,
+  openAsset,
+  canCloseWindow,
+} = useDocumentTabs(scope);
+const prompts = ref<Record<string, string>>({});
+const prompt = computed({
+  get: () => prompts.value[activeSessionId.value] || "",
+  set: (s: string) => (prompts.value[activeSessionId.value] = s),
+});
+const pageBusy = computed(() =>
+  sessions.value.some(
+    (s) => pageKey(s.page) === pageKey(current.value) && s.status === "running",
+  ),
+);
+const pageApprovals = computed(
+  () =>
+    approvals.value.filter((a) =>
+      a.sessionId
+        ? sessions.value.some(
+            (s) =>
+              s.id === a.sessionId &&
+              pageKey(s.page) === pageKey(current.value),
+          )
+        : a.pageKey === pageKey(current.value),
+    ).length,
+);
+const sessionSearch = ref(""),
+  archive = ref(false);
+const filteredSessions = computed(() =>
+  sessions.value
+    .filter(
+      (s) =>
+        pageKey(s.page) === pageKey(current.value) &&
+        !!s.archived === archive.value &&
+        s.title.toLowerCase().includes(sessionSearch.value.toLowerCase()),
+    )
+    .sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite)),
+);
+const renaming = ref(""),
+  nameDraft = ref("");
+function rename(s: SessionItem) {
+  if (renaming.value === s.id && nameDraft.value.trim()) {
+    s.title = nameDraft.value.trim();
+    saveSession(s);
+  }
+  renaming.value = "";
+}
+function resize(e: PointerEvent, end = false) {
+  const width = end ? right : left,
+    initial = width.value;
+  function drag(ev: PointerEvent) {
+    width.value = Math.max(
+      end ? 320 : 200,
+      Math.min(
+        end ? 680 : 360,
+        initial + (ev.clientX - e.clientX) * (end ? -1 : 1),
+      ),
+    );
+  }
+  window.addEventListener("pointermove", drag);
+  window.addEventListener(
+    "pointerup",
+    () => window.removeEventListener("pointermove", drag),
+    { once: true },
+  );
+}
+function focusActiveComposer() {
+  nextTick(() => editor.value?.focus());
+}
+function activate(s: SessionItem) {
+  activeSessionId.value = s.id;
+  scope.value = s.project;
+  lastChat.value[pageKey(s.page)] = s.id;
+  statusText.value = sessionStatusLabel(s.status);
+  sessionSearch.value = "";
+  archive.value = false;
+  historyOpen.value = false;
+  renaming.value = "";
+  pickingOffset.value = undefined;
+}
+function selectSession(s: SessionItem) {
+  const key = pageKey(s.page);
+  if (s.page.kind === "slides") return report("旧演示会话已归档");
+  if (pageKey(current.value) !== key) {
+    const existing = tabs.value.find((t) => pageKey(t) === key);
+    const collision = tabs.value.some((t) => t.id === s.page.id);
+    go(
+      existing ?? {
+        ...s.page,
+        id: collision ? crypto.randomUUID() : s.page.id,
+      },
+    );
+  }
+  activate(s);
+  panel.value = true;
+  focusActiveComposer();
+}
+function switchScope(id: string) {
+  if (scope.value === id || current.value.project) return;
+  const old = activeSession.value;
+  if (
+    !old.events.length &&
+    !old.threadId &&
+    !old.reuse &&
+    !pending.value.length
+  ) {
+    old.project = id;
+    scope.value = id;
+    permissions.value[old.id] = newPermissions();
     return;
   }
-  if (shortcut && key === "o") {
-    event.preventDefault();
-    if (desktopRuntime) {
-      void emit("menu:open_pdf");
+  newSession(false, id);
+}
+function newSession(
+  expand = true,
+  project = current.value.project || scope.value,
+) {
+  const s = createSession(current.value, project);
+  sessions.value.unshift(s);
+  activate(s);
+  if (expand) {
+    panel.value = true;
+    focusActiveComposer();
+  }
+}
+function startWritingPrompt(task: string) {
+  const selected = latexView.value?.selectionText()?.trim();
+  const context = selected ? "\n\n" + selected : "";
+  prompt.value = [prompt.value, task + context].filter(Boolean).join("\n");
+  focusActiveComposer();
+}
+function togglePanel() {
+  if (!panel.value && pageApprovals.value && !pending.value.length) {
+    const owner = sessions.value.find(
+      (s) =>
+        pageKey(s.page) === pageKey(current.value) &&
+        approvals.value.some((a) => a.sessionId === s.id),
+    );
+    if (owner) return selectSession(owner);
+  }
+  panel.value = !panel.value;
+  if (panel.value) focusActiveComposer();
+}
+function bindPage(t: Tab) {
+  const k = pageKey(t);
+  const s = sessionForPage(sessions.value, k, lastChat.value[k]);
+  if (s) activate(s);
+  else newSession(false, t.project || "");
+}
+// A component can finish opening a document after its tab has gone into the background.
+function resolveDocument(t: Tab) {
+  const provisional = sessions.value.find((s) =>
+    isResolvingDocument(s.page, t),
+  );
+  if (!provisional) return;
+  const old = pageKey(provisional.page),
+    key = pageKey(t);
+  const known = sessions.value.some((s) => pageKey(s.page) === key);
+  const pending = sessions.value.filter((s) => pageKey(s.page) === old);
+  for (const s of pending) {
+    if (
+      known &&
+      !s.events.length &&
+      !prompts.value[s.id] &&
+      !s.references.length &&
+      !s.reuse &&
+      !s.favorite &&
+      s.title === "新会话"
+    ) {
+      sessions.value = sessions.value.filter((x) => x !== s);
+      continue;
+    }
+    s.page = { ...t };
+    if (s.events.length) saveSession(s);
+    if (lastChat.value[old] === s.id) lastChat.value[key] = s.id;
+  }
+  if (sidebarState.value[old] !== undefined)
+    sidebarState.value[key] = sidebarState.value[old];
+  delete sidebarState.value[old];
+  delete lastChat.value[old];
+}
+watch(
+  () => tabs.value.map((t) => t.external),
+  () => {
+    for (const t of tabs.value) if (t.external) resolveDocument(t);
+  },
+  { flush: "sync" },
+);
+watch(
+  () => pageKey(current.value),
+  () => {
+    resolveDocument(current.value);
+    bindPage(current.value);
+  },
+  { flush: "sync" },
+);
+function showLibrary(id = "", overview = false) {
+  go(
+    library(
+      overview ? "概览" : id ? "资源" : "资源库",
+      id,
+      activeProjects.value.find((p) => p.id === id)?.name,
+    ),
+  );
+}
+function savedProject(id: string) {
+  // An archived project should no longer be selectable through a stale tab.
+  if (!id) {
+    const archived = (t: Tab) =>
+      t.kind === "library" &&
+      !!t.project &&
+      !activeProjects.value.some((p) => p.id === t.project);
+    showLibrary();
+    for (const t of tabs.value.filter(archived)) {
+      t.pinned = false;
+      void close(t);
+    }
+    recent.value = recent.value.filter((t) => !archived(t));
+    return;
+  }
+  showLibrary(id, true);
+}
+function resume(t: Tab) {
+  const existing = tabs.value.find(
+    (other) =>
+      other.kind === t.kind && other.external && other.external === t.external,
+  );
+  if (existing) {
+    go(existing);
+    return;
+  }
+  if (t.kind === "codex") {
+    if (t.external) showChat(t.external);
+    else panel.value = true;
+  } else go(t);
+}
+watch(
+  () => current.value.id,
+  () => {
+    const t = current.value;
+    focus.value = false;
+    menu.value = false;
+
+    detail.value = t.kind === "artifact" ? t.external || "" : "";
+  },
+  { flush: "sync" },
+);
+watch(detail, (id) => {
+  const v = selected(id);
+  if (v)
+    go({
+      kind: "artifact",
+      id: "version/" + id,
+      external: id,
+      title: v.title + " v" + v.version,
+      project: v.project,
+    });
+  else if (!id && activeModeId.value === "artifact") {
+    if (past.value.length) travel();
+    else go(home);
+  }
+});
+function openPath(path: string) {
+  const a = assets.value.find((a) => a.path === path);
+  if (a) return openAsset(a);
+  const title = path.split(/[/\\]/).pop() || path;
+  if (/\.pdf$/i.test(path)) openDocument("paper", title, path);
+  else if (/\.tex$/i.test(path)) openDocument("writing", title, path);
+  else if (/\.pptx?$/i.test(path)) report("请用系统应用打开演示文稿");
+  else void importPath(path);
+}
+async function importPath(source: string) {
+  try {
+    await invoke("import_resource", { source, project: scope.value });
+    await loadCatalog(true);
+    showLibrary(scope.value);
+    report("已导入资源副本");
+  } catch (e) {
+    report(e);
+  }
+}
+async function action(a: string) {
+  menu.value = false;
+  if (a === "设置") {
+    settingsOpen.value = true;
+    return;
+  }
+  if (a === "搜索") {
+    palette.value = true;
+    return;
+  }
+  if (a === "审批") {
+    showApproval();
+    return;
+  }
+  switch (actions.indexOf(a)) {
+    case 0:
+      return newSession();
+    case 1:
+      return editProject();
+    case 4:
+      return createPaper();
+    case 5:
+      browsing.value = true;
+      return;
+    case 7:
+      editProject(undefined, false);
+      return chooseRoot();
+  }
+  try {
+    const path = await chooseFile({
+      multiple: false,
+      filters:
+        a === actions[2]
+          ? [{ name: "PDF", extensions: ["pdf"] }]
+          : a === actions[6]
+            ? [{ name: "科研文档", extensions: ["pdf", "tex"] }]
+            : undefined,
+    });
+    if (path) {
+      if (a === actions[3]) await importPath(path);
+      else openPath(path);
+    }
+  } catch (e) {
+    report(e);
+  }
+}
+function handleWindowKeydown(e: KeyboardEvent) {
+  if (
+    e.isComposing ||
+    e.defaultPrevented ||
+    document.querySelector("dialog[open]")
+  )
+    return;
+  const k = e.key.toLowerCase();
+  if (organizing.value) {
+    if (k === "escape") organizing.value = undefined;
+    return;
+  }
+  if (k === "escape") {
+    if (palette.value) palette.value = false;
+    else if (historyOpen.value) historyOpen.value = false;
+    else if (tabBar.value?.dismiss() || libraryView.value?.dismiss()) return;
+    else if (draft.value) draft.value = null;
+    else if (menu.value) menu.value = false;
+    else if (picking.value) picking.value = false;
+    else if (settingsOpen.value) settingsOpen.value = false;
+    else if (focus.value) focus.value = false;
+    else if (panel.value) panel.value = false;
+    else if (activeModeId.value === "artifact") detail.value = "";
+    return;
+  }
+  if (settingsOpen.value || picking.value || draft.value || palette.value)
+    return;
+  if (!e.metaKey && !e.ctrlKey) {
+    if (
+      k === " " &&
+      activeModeId.value === "library" &&
+      !(e.target as HTMLElement)?.closest("input,textarea,[contenteditable]")
+    ) {
+      e.preventDefault();
+      libraryView.value?.preview();
     }
     return;
   }
-  if (shortcut && event.shiftKey && key === "i") {
-    event.preventDefault();
-    toggleInspector();
-    return;
-  }
-  if (event.key === "Escape") {
-    quickMenuOpen.value = false;
-    if (inspectorVisible.value) {
-      inspectorVisible.value = false;
-    } else if (searchOpen.value) {
-      searchOpen.value = false;
-    }
-  }
+  if (/^[1-9]$/.test(k)) {
+    const t = tabs.value[Number(k) - 1];
+    if (t) go(t);
+  } else if (k === "k" || k === "t") palette.value = true;
+  else if (k === "b") {
+    focus.value = false;
+    sidebarVisible.value = !sidebarVisible.value;
+  } else if (k === "n") {
+    focus.value = false;
+    createPaper();
+  } else if (k === "w") void close(current.value);
+  else if (k === "o") void action(actions[6]);
+  else if (k === ",") settingsOpen.value = true;
+  else if (k === "a" && e.shiftKey) togglePanel();
+  else if (k === "f" && e.shiftKey) {
+    if (activeModeId.value === "paper" || activeModeId.value === "writing") {
+      panel.value = false;
+      focus.value = !focus.value;
+    } else palette.value = true;
+  } else if (k === "[" || k === "]") travel(k === "[");
+  else return;
+  e.preventDefault();
 }
-
+function externalPdf(e: Event) {
+  const value = (e as CustomEvent).detail;
+  openPath(typeof value === "string" ? value : value.path);
+}
+function dropped(e: DragEvent) {
+  const ids = e.dataTransfer?.getData("sci-assets")?.split(",") || [];
+  if (!ids.length) return;
+  const list = assets.value.filter((a) => ids.includes(a.id));
+  appendReferences(list);
+}
+function appendReferences(list: Asset[]) {
+  attachMany([
+    ...new Map(
+      [...activeSession.value.references, ...list].map((a) => [a.id, a]),
+    ).values(),
+  ]);
+}
 onMounted(() => {
   initAppearance();
-  window.addEventListener("keydown", handleWindowKeydown);
   if (desktopRuntime) {
-    appWindow = getCurrentWindow();
-    void syncMaximizedState();
-    void appWindow
-      .onResized(() => {
-        void syncMaximizedState();
+    void refreshHistory();
+    void invoke<SessionItem[]>("chat_history")
+      .then((saved) => {
+        for (const session of saved) {
+          if (sessions.value.some((s) => s.id === session.id)) continue;
+          session.page ??= session.project
+            ? library(
+                "概览",
+                session.project,
+                activeProjects.value.find((p) => p.id === session.project)
+                  ?.name,
+              )
+            : home;
+          session.threadId = null;
+          for (const e of session.events)
+            nextEventId = Math.max(nextEventId, e.id + 1);
+          if (session.status === "running")
+            session.events.push({
+              kind: "system",
+              time: timeLabel(),
+              id: nextEventId++,
+              message: "上次运行已中断，请检查任务记录。",
+            });
+          session.streamEventId = null;
+          for (const e of session.events)
+            if (e.activity && !e.activity.finished)
+              e.activity.finished = Date.now();
+          if (session.status === "running") session.status = "error";
+
+          sessions.value.push(session);
+        }
+        const placeholder = activeSession.value;
+        const key = pageKey(current.value);
+        const restored = sessionForPage(
+          sessions.value.filter((s) => s.events.length > 0),
+          key,
+          lastChat.value[key],
+        );
+        if (
+          restored &&
+          placeholder.project === (current.value.project || "") &&
+          !placeholder.events.length &&
+          !prompt.value &&
+          !placeholder.references.length &&
+          !placeholder.reuse &&
+          !placeholder.program
+        ) {
+          sessions.value = sessions.value.filter((s) => s !== placeholder);
+          activate(restored);
+        }
       })
-      .then((unlisten) => unlisteners.push(unlisten))
-      .catch((error: unknown) => addEvent("error", errorMessage(error)));
+      .catch(report);
   }
-  void registerEvents().catch((error: unknown) => {
-    addEvent("error", errorMessage(error));
-  });
+  if (desktopRuntime)
+    void connectResearch()
+      .then((stop) => unlisteners.push(stop))
+      .catch(report);
+  window.addEventListener("keydown", handleWindowKeydown);
+  if (desktopRuntime)
+    void getCurrentWindow()
+      .onCloseRequested(async (event) => {
+        if (!(await canCloseWindow())) event.preventDefault();
+      })
+      .then((stop) => unlisteners.push(stop))
+      .catch(report);
+  window.addEventListener("paper:open-path", externalPdf);
+  if (desktopRuntime)
+    void listen("menu:open_pdf", () => action(actions[2])).then((f) =>
+      unlisteners.push(f),
+    );
+  if (desktopRuntime)
+    void registerEvents().catch((error: unknown) => {
+      addEvent("error", errorMessage(error));
+    });
 });
 
 onUnmounted(() => {
   window.removeEventListener("keydown", handleWindowKeydown);
-  appWindow = null;
+  window.removeEventListener("paper:open-path", externalPdf);
+
   for (const unlisten of unlisteners) {
     unlisten();
   }
 });
-
-function toggleSearch() {
-  searchOpen.value = !searchOpen.value;
-  if (!searchOpen.value) {
-    searchQuery.value = "";
-    return;
+const currentProject = computed(() =>
+  activeProjects.value.find((p) => p.id === activeSession.value.project),
+);
+const workspaceContext = computed(() => {
+  if (activeModeId.value === "library") return libraryView.value?.item;
+  if (activeModeId.value === "paper")
+    return (
+      activeFile.value ||
+      assets.value.find(
+        (a) =>
+          a.origin === "paper" && a.external === paperView.value?.paper?.id,
+      )
+    );
+  if (activeModeId.value === "writing" && !latexView.value?.homeVisible) {
+    const v = latexView.value;
+    const path = (v?.project?.rootPath + "/" + v?.activeFilePath)
+      .split("\\")
+      .join("/");
+    return (
+      assets.value.find((a) => a.path.split("\\").join("/") === path) ??
+      assets.value.find(
+        (a) => a.origin === "latex" && a.external === v?.project?.id,
+      )
+    );
   }
-  void nextTick(() => searchInput.value?.focus());
-}
-
-function selectSession(session: SessionItem) {
-  if (
-    session.id === activeSessionId.value &&
-    activeModeId.value === session.modeId
-  ) {
-    return;
-  }
-  activeSessionId.value = session.id;
-  activeModeId.value = session.modeId;
-  prompt.value = "";
-  quickMenuOpen.value = false;
-  statusText.value = sessionStatusLabel(session.status);
-  focusActiveComposer();
-}
-
-function navigateSessions(offset: number) {
-  const target = sessions.value[currentSessionIndex.value + offset];
-  if (target) {
-    selectSession(target);
-  }
-}
-
-function newSession() {
-  const session = createSession(routeSessionMode(activeModeId.value));
-  sessions.value.unshift(session);
-  activeSessionId.value = session.id;
-  activeModeId.value = session.modeId;
-  prompt.value = "";
-  searchQuery.value = "";
-  projectExpanded.value = true;
-  quickMenuOpen.value = false;
-  statusText.value = "桥接待命";
-  focusActiveComposer();
-}
-
-function showSessionDetails() {
-  inspectorTab.value = "session";
-  inspectorVisible.value = true;
-  quickMenuOpen.value = false;
-}
-
-function toggleInspector() {
-  inspectorVisible.value = !inspectorVisible.value;
-}
-
-function focusActiveComposer() {
-  void nextTick(() => {
-    if (activeModeId.value === "codex") {
-      codexWorkspace.value?.focus();
-    } else {
-      promptElement.value?.focus();
-    }
-  });
-}
-
-function chooseMode(mode: ModeItem) {
-  if (!isModeAvailable(mode.id)) {
-    return;
-  }
-  quickMenuOpen.value = false;
-  if (mode.id === "paper" || mode.id === "writing" || mode.id === "slides") {
-    activeModeId.value = mode.id;
-    return;
-  }
-  if (activeSession.value.modeId === mode.id) {
-    activeModeId.value = mode.id;
-    statusText.value = sessionStatusLabel(activeSession.value.status);
-    focusActiveComposer();
-    return;
-  }
-  activeModeId.value = mode.id;
-  const matching = sessions.value.find((session) => session.modeId === mode.id);
-  if (matching) {
-    activeSessionId.value = matching.id;
-    prompt.value = "";
-    statusText.value = sessionStatusLabel(matching.status);
-  } else {
-    const session = createSession(mode.id);
-    sessions.value.unshift(session);
-    activeSessionId.value = session.id;
-    prompt.value = "";
-    statusText.value = "桥接待命";
-  }
-  focusActiveComposer();
-}
-
-function chooseModeById(event: Event) {
-  const mode = modes.find(
-    (item) => item.id === (event.target as HTMLSelectElement).value,
+  return activeFile.value;
+});
+const currentProgram = computed(() =>
+  assets.value.find((a) => a.id === activeSession.value.program),
+);
+const paperDraft = ref<{
+  name: string;
+  template: string;
+  root: string;
+  id: string;
+  error: string;
+}>();
+const creatingPaper = ref(false);
+function createPaper() {
+  const project = activeProjects.value.find(
+    (p) => p.id === current.value.project,
   );
-  if (mode) {
-    chooseMode(mode);
+  paperDraft.value = {
+    name: "",
+    template: "zh_article",
+    root: project?.root || "",
+    id: project?.id || "",
+    error: "",
+  };
+}
+async function choosePaperLocation() {
+  try {
+    const path = await chooseFile({ directory: true, multiple: false });
+    if (path && paperDraft.value) {
+      paperDraft.value.root = path;
+      paperDraft.value.id =
+        activeProjects.value.find(
+          (p) =>
+            norm(path) === norm(p.root) ||
+            norm(path).startsWith(norm(p.root) + "/"),
+        )?.id || "";
+    }
+  } catch (e) {
+    report(e);
   }
 }
-
-function handleCodexProjectChange(path: string) {
-  const nextPath = path.trim();
-  const changed = nextPath !== selectedProjectPath.value;
-  selectedProjectPath.value = nextPath;
-  if (nextPath) {
-    window.localStorage.setItem("scibento.codexProject", nextPath);
-  } else {
-    window.localStorage.removeItem("scibento.codexProject");
+async function savePaper() {
+  const draft = paperDraft.value;
+  if (!draft || creatingPaper.value) return;
+  creatingPaper.value = true;
+  try {
+    const summary = await invoke<{
+      id: string;
+      name: string;
+      rootPath: string;
+    }>("create_latex_project", {
+      name: draft.name,
+      template: draft.template,
+      parentPath: draft.root || null,
+    });
+    paperDraft.value = undefined;
+    go({
+      kind: "writing",
+      project: draft.id,
+      title: summary.name,
+      path: summary.rootPath + "/main.tex",
+      external: summary.id,
+      id: crypto.randomUUID(),
+    });
+    await Promise.all([refreshPapers(), loadCatalog(true)]);
+  } catch (e) {
+    draft.error = errorMessage(e);
+  } finally {
+    creatingPaper.value = false;
   }
+}
+const browsing = ref(false);
+const reader = computed(() =>
+  ["writing", "paper"].includes(activeModeId.value),
+);
+const hideRail = computed(
+  () => reader.value || focus.value || !sidebarVisible.value,
+);
+function renamePaper(p: Paper, name: string) {
+  updatePaper(p.path, { name });
+  for (const t of tabs.value)
+    if (
+      t.kind === "writing" &&
+      ((p.external && p.external === t.external) ||
+        norm(t.path || "") === norm(p.path))
+    )
+      t.title = t.alias = name;
+}
+async function enterPaper(p: Paper) {
+  if (!p.available) {
+    report("找不到主文件：" + p.path);
+    return;
+  }
+  const asset = destination.value;
+  const id = await openManuscript(p, undefined, p.title);
+  if (id) {
+    updatePaper(p.path, { last: Date.now() });
+    destination.value = undefined;
+    if (asset) insertion.value = { id, asset };
+    if (!p.external) void refreshPapers();
+  }
+}
+async function exportPaper(p: Paper) {
+  try {
+    const dest = await save({
+      defaultPath: p.title.replace(/[\\/:*?"<>|]/g, "-") + ".texproj.zip",
+      filters: [{ name: "LaTeX 工程", extensions: ["zip"] }],
+    });
+    if (!dest) return;
+    const id =
+      p.external ||
+      (
+        await invoke<{ id: string }>("open_manuscript", {
+          root: p.root,
+          entry: norm(p.path).slice(norm(p.root).length + 1),
+        })
+      ).id;
+    await invoke("export_latex_project", {
+      projectId: id,
+      destinationPath: dest,
+    });
+    report("已导出论文工程");
+  } catch (e) {
+    report(e);
+  }
+}
+async function browsePaper(kind: "tex" | "folder" | "zip") {
+  try {
+    const path = await chooseFile({
+      directory: kind === "folder",
+      multiple: false,
+      filters:
+        kind === "folder"
+          ? undefined
+          : [{ name: kind === "tex" ? "LaTeX" : "ZIP", extensions: [kind] }],
+    });
+    if (!path) return;
+    browsing.value = false;
+    if (kind === "tex") {
+      await discover();
+      openPath(path);
+      return;
+    }
+    const r = await invoke<{ id: string }>(
+      kind === "folder" ? "open_latex_folder" : "import_latex_project",
+      kind === "folder" ? { path } : { sourcePath: path, name: null },
+    );
+    await refreshPapers();
+    const p = papers.value.find((p) => p.external === r.id);
+    if (p) await enterPaper(p);
+    else report("未找到论文入口");
+    void loadCatalog(true);
+  } catch (e) {
+    report(e);
+  }
+}
+watch(
+  () => [
+    current.value.id,
+    latexView.value?.project?.id,
+    latexView.value?.activeFilePath,
+  ],
+  () => {
+    const p = latexView.value?.project;
+    if (
+      p &&
+      current.value.kind === "writing" &&
+      latexView.value?.activeFilePath
+    )
+      updatePaper(p.rootPath + "/" + p.mainFile, {
+        last: Date.now(),
+        chapter: latexView.value.activeFilePath,
+      });
+  },
+);
+watch(
+  () => current.value.kind,
+  (kind) => {
+    if (kind === "writing") void refreshPapers();
+  },
+);
+function openWork(w: WorkItem) {
+  change(w, { last: Date.now() });
+  if (w.paper) void openManuscript(w.paper, undefined, w.name);
+  else if (w.asset?.origin === "bundle") startProgram(w.asset, w.project);
+  else if (w.asset) openAsset({ ...w.asset, projects: [w.project] });
+}
+function startProgram(a: Asset, explicitProject?: string) {
+  const owner = activeProjects.value.find(
+    (p) =>
+      a.projects.includes(p.id) &&
+      (a.path === p.root ||
+        a.path.startsWith(p.root + "/") ||
+        a.path.startsWith(p.root + "\\")) &&
+      (explicitProject
+        ? p.id === explicitProject
+        : !current.value.project || current.value.project === p.id),
+  );
+  if (!owner) return report("请选择程序所属项目");
+  go({
+    kind: "file",
+    id: "program/" + owner.id + "/" + a.id,
+    asset: a.id,
+    path: a.path,
+    title: a.name,
+    project: owner.id,
+    program: a.path === owner.root ? undefined : a.id,
+  });
+  if (explicitProject) return;
+  if (activeSession.value.events.length || prompt.value) newSession(false);
+  attach(a);
+  panel.value = true;
+  focusActiveComposer();
+}
+function attachMany(list: Asset[]) {
+  picking.value = false;
+  if (running.value) return report("请等待当前任务完成");
+  if (list.length > 12) return report("每次最多引用 12 个资源");
+  const old = activeSession.value.references;
+  let text = prompt.value;
+  for (const item of old)
+    if (!list.some((x) => x.id === item.id))
+      text = text.replace("@" + item.name, "");
+  const added = list.filter((a) => !old.some((x) => x.id === a.id));
+  if (added.length) {
+    const at = pickingOffset.value ?? text.length;
+    const prefix = text.slice(0, at);
+    text =
+      prefix +
+      (prefix && !/\s$/.test(prefix) ? " " : "") +
+      added.map((a) => "@" + a.name).join(" ") +
+      " " +
+      text.slice(at);
+  }
+  pickingOffset.value = undefined;
+  prompt.value = text;
+  activeSession.value.references = list;
+  if (activeModeId.value === "home" && !panel.value) return;
+  historyOpen.value = false;
+  panel.value = true;
+  void nextTick(() => editor.value?.focus());
+}
+function attach(a: Asset) {
+  const list = activeSession.value.references;
+  attachMany(list.some((r) => r.id === a.id) ? list : [...list, a]);
+}
+async function attachCurrent() {
+  const a = workspaceContext.value;
+  if (!a) return;
   if (
-    changed &&
-    activeModeId.value === "codex" &&
-    !running.value &&
-    (activeSession.value.threadId || activeSession.value.events.length)
-  ) {
-    newSession();
+    activeModeId.value === "writing" &&
+    latexView.value?.activeFilePath &&
+    !(await latexView.value.saveCurrent())
+  )
+    return;
+  if (activeModeId.value === "paper" && paperView.value?.selection) {
+    const selection = paperView.value.selection;
+    prompt.value += "第 " + selection.page + " 页：“" + selection.text + "” ";
   }
+  attach(a);
 }
-
 function nativeAssistantMessages(outcome: TurnOutcome): string[] {
-  const completed = outcome.completed as
-    | { turn?: { items?: unknown }; items?: unknown }
-    | null;
+  const completed = outcome.completed as {
+    turn?: { items?: unknown };
+    items?: unknown;
+  } | null;
   const items = completed?.turn?.items ?? completed?.items;
   if (!Array.isArray(items)) {
     return [];
@@ -856,16 +1380,149 @@ function nativeAssistantMessages(outcome: TurnOutcome): string[] {
   });
 }
 
+function showChat(id: string) {
+  const s = sessions.value.find((x) => x.id === id);
+  if (!s) return report("未找到原会话，仍可在详情中查看任务记录");
+  selectSession(s);
+}
+function useVersion(v: Version, edit = false) {
+  pickingOffset.value = undefined;
+  if (activeProjects.value.every((p) => p.id !== v.project) && v.project)
+    return report("请先恢复已归档项目");
+  const text = prompt.value;
+  const mentions = activeSession.value.references;
+
+  if (
+    activeSession.value.project !== v.project ||
+    (!activeSession.value.isolated && !!activeSession.value.events.length) ||
+    activeSession.value.localPath ||
+    running.value
+  ) {
+    const changedPage =
+      current.value.project && current.value.project !== v.project;
+    if (changedPage) showLibrary(v.project, true);
+    newSession(true, v.project);
+    activeSession.value.localPath = "";
+    if (!changedPage) {
+      prompt.value = text;
+      activeSession.value.references = [...mentions];
+    }
+  }
+  const s = activeSession.value;
+  s.isolated = true;
+  s.program = undefined;
+  s.reuse = v.id;
+  s.revise = edit;
+  picking.value = false;
+  if (edit && !prompt.value) prompt.value = "请基于当前成果生成新版本，";
+  panel.value = true;
+  void nextTick(() => editor.value?.focus());
+}
+function confirmMaterials(summary: string) {
+  const sessionId = activeSessionId.value;
+  panel.value = true;
+  return new Promise<boolean>((resolve) => {
+    approvals.value.unshift({
+      requestId: crypto.randomUUID(),
+      humanSummary: summary,
+      busy: false,
+      sessionId,
+      local: resolve,
+    });
+    nextTick(() => codexWorkspace.value?.reveal());
+  });
+}
+function saveSession(s: SessionItem) {
+  void invoke("chat_history", {
+    save: { ...s, references: [], reuse: undefined, revise: false },
+  }).catch(report);
+}
+
 async function runTurn() {
   const session = activeSession.value;
   const rawPrompt = prompt.value;
   const displayText = rawPrompt.trim();
-  const projectPath = selectedProjectPath.value || null;
+  const writing = latexView.value;
+  const paper = writing?.project;
+  const projectPath =
+    session.project || session.isolated
+      ? null
+      : session.localPath ||
+        (!session.references.length ? paper?.rootPath : null) ||
+        null;
+  if (paper && writing && !(await writing.saveCurrent())) return;
   if (!displayText || session.status === "running") {
     return;
   }
 
-  quickMenuOpen.value = false;
+  if (/^\/整理(?:\s|$)/.test(displayText)) {
+    organizing.value = {
+      scope: session.project || scope.value,
+      initial: displayText.slice(3).trim(),
+    };
+    prompt.value = "";
+    return;
+  }
+  const refs = [...session.references];
+  const outside = refs.filter((a) => !a.projects.includes(session.project));
+  if (pending.value.length) return;
+  const reused = session.reuse ? selected(session.reuse) : undefined;
+  if (session.reuse && !reused) return report("引用的成果已不可用");
+  const material = [
+    ...outside.map((a) => a.path),
+    ...(reused
+      ? [
+          reused.title +
+            " v" +
+            reused.version +
+            " · " +
+            reused.files.length +
+            " 个文件",
+        ]
+      : []),
+  ];
+  const approval = access.value.approval;
+  if (
+    approval !== "never" &&
+    material.length &&
+    !(await confirmMaterials(
+      "向当前会话和模型提供以下材料？\n" + material.join("\n"),
+    ))
+  )
+    return;
+  if (
+    session !== activeSession.value ||
+    running.value ||
+    rawPrompt !== prompt.value ||
+    approval !== access.value.approval ||
+    refs.length !== session.references.length ||
+    refs.some((a) => !session.references.includes(a)) ||
+    reused?.id !== session.reuse
+  )
+    return;
+  const operationId = crypto.randomUUID();
+  operations.value[session.id] = { id: operationId, stopping: false };
+
+  const resources = {
+    operationId,
+    approvalPolicy: approval,
+    reuse: session.reuse,
+    revise: session.revise,
+    project: session.project,
+    isolated: !session.project || session.isolated,
+    program: session.program,
+    page: {
+      page: paper
+        ? "论文 " + paper.mainFile + " / " + writing?.activeFilePath
+        : current.value.view || activeModeId.value,
+      asset: workspaceContext.value?.id,
+      version: detail.value || undefined,
+    },
+    assets: refs.map((a) => a.id),
+    approved: outside.map((a) => a.id),
+  };
+  session.references = [];
+
   session.status = "running";
   session.streamEventId = null;
   if (session.title === "新会话") {
@@ -873,53 +1530,105 @@ async function runTurn() {
       displayText.length > 22 ? `${displayText.slice(0, 22)}…` : displayText;
   }
   if (activeSessionId.value === session.id) {
-    statusText.value = "正在连接 Codex…";
+    lastChat.value[pageKey(session.page)] = session.id;
+    statusText.value = "正在连接 Agent…";
   }
-  appendEvent(session, "user", rawPrompt);
+  appendEvent(
+    session,
+    "user",
+    [
+      ...(reused ? ["@" + reused.title + " v" + reused.version] : []),
+
+      rawPrompt,
+    ].join("\n"),
+  );
+  saveSession(session);
   prompt.value = "";
 
   try {
     let outcome: TurnOutcome;
     try {
-      outcome = await invoke<TurnOutcome>("run_codex_turn", {
+      outcome = await invoke<TurnOutcome>("run_agent_turn", {
+        ...resources,
         request: {
           threadId: session.threadId,
           workspaceId: session.id,
           projectPath,
           prompt: rawPrompt,
-          permissionMode: codexPermissionMode.value,
+          permissionMode: "default",
         },
       });
     } catch (error) {
       if (!session.threadId || errorCode(error) !== "thread_not_found") {
         throw error;
       }
+      if (operations.value[session.id]?.stopping) {
+        session.status = "interrupted";
+        appendEvent(session, "system", "任务已停止");
+        if (session.id === activeSessionId.value) statusText.value = "已停止";
+        return;
+      }
       // A runtime config change restarts the isolated sidecar, so continue in a fresh thread.
       session.threadId = null;
-      outcome = await invoke<TurnOutcome>("run_codex_turn", {
+      outcome = await invoke<TurnOutcome>("run_agent_turn", {
+        ...resources,
         request: {
           threadId: null,
           workspaceId: session.id,
           projectPath,
           prompt: rawPrompt,
-          permissionMode: codexPermissionMode.value,
+          permissionMode: "default",
         },
       });
     }
-    session.threadId = outcome.threadId;
-    session.turnId = outcome.turnId;
-    session.status = outcome.status === "completed" ? "completed" : "error";
+    const info = outcome.completed as {
+      researchRun?: string;
+      researchWarning?: string;
+      artifactCount?: number;
+    };
+    const stopped = outcome.status === "interrupted";
+    const summary = stopped
+      ? "任务已停止，已执行的更改会保留"
+      : info.researchWarning
+        ? "成果保存失败"
+        : outcome.status !== "completed"
+          ? "本轮状态 · " + outcome.status
+          : info.artifactCount == null
+            ? "对话结束"
+            : info.artifactCount
+              ? "已保存 " + info.artifactCount + " 项科研成果"
+              : "对话结束 · 未检测到新增或修改的成果";
+    session.threadId = (outcome.completed as { threadReset?: boolean })
+      ?.threadReset
+      ? null
+      : outcome.threadId;
+    session.turnId = outcome.turnId || null;
+    session.status = stopped
+      ? "interrupted"
+      : outcome.status === "completed"
+        ? "completed"
+        : "error";
     if (activeSessionId.value === session.id) {
-      statusText.value =
-        outcome.status === "completed" ? "本轮任务已完成" : `本轮状态：${outcome.status}`;
+      statusText.value = summary;
     }
     finishAssistantStream(session, nativeAssistantMessages(outcome));
     appendEvent(
       session,
-      outcome.status === "completed" ? "complete" : "error",
-      `回合 ${shortId(outcome.turnId)} · ${outcome.status}`,
+      stopped
+        ? "system"
+        : outcome.status === "completed"
+          ? "complete"
+          : "error",
+      summary,
     );
+    session.events[session.events.length - 1].run = info.researchRun;
+    if (info.researchWarning)
+      appendEvent(session, "error", "保存成果失败：" + info.researchWarning);
+    session.reuse = undefined;
+    session.revise = false;
   } catch (error) {
+    session.references = refs;
+    prompts.value[session.id] = rawPrompt;
     session.status = "error";
     session.streamEventId = null;
     if (activeSessionId.value === session.id) {
@@ -927,10 +1636,19 @@ async function runTurn() {
     }
     appendEvent(session, "error", errorMessage(error));
   } finally {
-    if (
-      activeSessionId.value === session.id &&
-      activeModeId.value === session.modeId
-    ) {
+    delete operations.value[session.id];
+    for (const e of session.events)
+      if (e.activity && !e.activity.finished) {
+        e.activity.finished = Date.now();
+        for (const step of e.activity.items)
+          if (step.status === "inProgress") step.status = "interrupted";
+      }
+    approvals.value = approvals.value.filter((a) => a.sessionId !== session.id);
+
+    saveSession(session);
+    void refreshHistory();
+    if (session.project) void loadCatalog();
+    if (activeSessionId.value === session.id && panel.value) {
       focusActiveComposer();
     }
   }
@@ -942,13 +1660,18 @@ async function decide(approval: ApprovalItem, approved: boolean) {
   }
   approval.busy = true;
   try {
-    await invoke("respond_approval", {
-      requestId: approval.requestId,
-      approved,
-    });
+    if (!approval.local)
+      await invoke("respond_approval", {
+        requestId: approval.requestId,
+        approved,
+      });
     approvals.value = approvals.value.filter(
       (item) => item.requestId !== approval.requestId,
     );
+    if (approval.local) {
+      approval.local(approved);
+      return;
+    }
     const target = sessions.value.find(
       (session) => session.id === approval.sessionId,
     );
@@ -956,568 +1679,575 @@ async function decide(approval: ApprovalItem, approved: boolean) {
       statusText.value =
         target.status === "running" ? "继续执行任务" : "审批已提交";
     }
-    appendEvent(
-      target ?? activeSession.value,
-      "system",
-      approved ? "已允许该操作" : "已拒绝该操作",
-    );
+    if (target)
+      appendEvent(
+        target,
+        "system",
+        (approved ? "已允许 · " : "已拒绝 · ") +
+          approval.humanSummary.replace(/^允许 Agent (.+)？$/, "$1"),
+      );
   } catch (error) {
     approval.busy = false;
-    const target =
-      sessions.value.find((session) => session.id === approval.sessionId) ??
-      activeSession.value;
-    appendEvent(target, "error", errorMessage(error));
+    const target = sessions.value.find(
+      (session) => session.id === approval.sessionId,
+    );
+    if (target) appendEvent(target, "error", errorMessage(error));
+    else report(error);
   }
 }
 </script>
-
 <template>
-  <div class="app-shell" :class="{ 'sidebar-collapsed': !sidebarVisible }">
-    <header class="window-topbar" data-tauri-drag-region="deep">
-      <div class="window-brand">
-        <strong class="window-wordmark">SciBento</strong>
-      </div>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        type="button"
-        class="topbar-icon-button"
-        :aria-label="searchOpen ? '关闭搜索' : '搜索会话'"
-        :title="searchOpen ? '关闭搜索' : '搜索会话'"
-        :aria-expanded="searchOpen"
-        @click="toggleSearch"
-      >
-        <Search :size="15" aria-hidden="true" />
-      </Button>
-      <div class="window-drag-space"></div>
-      <div class="window-controls">
-        <Button
-          variant="ghost"
-          size="icon"
-          type="button"
-          class="window-control"
-          aria-label="最小化"
-          title="最小化"
-          @click="minimizeWindow"
-        >
-          <Minus :size="14" aria-hidden="true" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          type="button"
-          class="window-control"
-          :aria-label="isMaximized ? '还原窗口' : '最大化'"
-          :title="isMaximized ? '还原窗口' : '最大化'"
-          @click="toggleMaximizeWindow"
-        >
-          <Copy v-if="isMaximized" :size="12" aria-hidden="true" />
-          <Square v-else :size="12" aria-hidden="true" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          type="button"
-          class="window-control close-control"
-          aria-label="关闭"
-          title="关闭"
-          @click="closeWindow"
-        >
-          <X :size="14" aria-hidden="true" />
-        </Button>
-      </div>
-    </header>
-
-    <aside class="sidebar" :aria-hidden="!sidebarVisible">
-      <div v-if="searchOpen" class="sidebar-search">
-        <Search :size="16" aria-hidden="true" />
-        <input
-          ref="searchInput"
-          v-model="searchQuery"
-          type="search"
-          aria-label="搜索会话"
-          placeholder="搜索会话"
-        />
-        <button
-          v-if="searchQuery"
-          type="button"
-          aria-label="清空搜索"
-          title="清空搜索"
-          @click="searchQuery = ''"
-        >
-          <X :size="14" />
-        </button>
-      </div>
-
-      <nav class="primary-nav" aria-label="功能导航">
-        <button
-          v-for="mode in modes"
-          :key="mode.id"
-          class="primary-nav-item"
-          :class="{ active: mode.id === activeModeId }"
-          type="button"
-          :disabled="!isModeAvailable(mode.id)"
-          :aria-disabled="!isModeAvailable(mode.id)"
-          :aria-current="mode.id === activeModeId ? 'page' : undefined"
-          :title="isModeAvailable(mode.id) ? undefined : '该功能尚未开放'"
-          @click="chooseMode(mode)"
-        >
-          <component :is="mode.icon" :size="19" aria-hidden="true" />
-          <span>{{ mode.label }}</span>
-          <span v-if="!isModeAvailable(mode.id)" class="nav-unavailable">未开放</span>
-        </button>
-      </nav>
-
-      <section class="projects-panel" aria-label="项目会话">
-        <div class="projects-heading">
-          <span>项目</span>
-          <button
-            type="button"
-            aria-label="新建会话"
-            title="新建会话"
-            @click="newSession"
-          >
-            <Plus :size="19" />
-          </button>
-        </div>
-
-        <button
-          class="project-folder"
-          type="button"
-          :aria-expanded="projectExpanded"
-          @click="projectExpanded = !projectExpanded"
-        >
-          <FolderOpen :size="18" aria-hidden="true" />
-          <span>SciBento 项目</span>
-          <ChevronDown
-            :size="15"
-            class="folder-chevron"
-            :class="{ expanded: projectExpanded }"
-            aria-hidden="true"
+  <div
+    class="desk"
+    @click="menu = false"
+    :style="{
+      '--rail': hideRail ? '0px' : left + 'px',
+      '--agent': right + 'px',
+    }"
+  >
+    <WindowTitleBar
+      v-model:palette="palette"
+      :show-search="focus"
+      :title="reader ? current.title : ''"
+    />
+    <AppSidebar
+      v-show="!hideRail"
+      :current="current"
+      @go="go"
+      @paper="enterPaper"
+      @settings="settingsOpen = true"
+    />
+    <main class="desk-main">
+      <div v-if="!hideRail" class="resize" @pointerdown.prevent="resize" />
+      <WorkspaceTabs
+        ref="tabBar"
+        :current="current"
+        :tabs="tabs"
+        :dirty="dirty"
+        :back="!!past.length"
+        :forward="!!future.length"
+        :panel="panel"
+        :pending="pageApprovals"
+        :busy="pageBusy"
+        @travel="travel"
+        @toggle="sidebarVisible = !sidebarVisible"
+        @home="go(home)"
+        @browse="palette = true"
+        @more="latexView?.toggleTools()"
+        @history="latexView?.showHistory()"
+        @search="palette = true"
+        @go="go"
+        @move="move"
+        @close="close"
+        @others="others"
+        @pin="pin"
+        @panel="togglePanel"
+      />
+      <div class="desk-body">
+        <div class="desk-stage">
+          <HomeWorkspace
+            v-if="activeModeId === 'home'"
+            @open="enterPaper"
+            @create="createPaper"
+            @browse="browsing = true"
+            @export="exportPaper"
+            @rename="renamePaper"
           />
-        </button>
-
-        <div v-show="projectExpanded" class="project-sessions">
-          <button
-            v-for="session in filteredSessions"
-            :key="session.id"
-            class="project-session"
-            :class="{
-              active:
-                session.id === activeSessionId &&
-                activeModeId === session.modeId,
-            }"
-            type="button"
-            @click="selectSession(session)"
-          >
-            <span class="session-indicator" :class="session.status" aria-hidden="true"></span>
-            <span class="project-session-title">{{ session.title }}</span>
-            <LoaderCircle
-              v-if="session.status === 'running'"
-              :size="14"
-              class="spin"
-              aria-label="运行中"
-            />
-          </button>
-          <p v-if="!filteredSessions.length" class="search-empty">无匹配会话</p>
-        </div>
-      </section>
-
-      <button class="settings-row" type="button" @click="settingsOpen = true">
-        <Settings :size="19" aria-hidden="true" />
-        <span>设置</span>
-        <span
-          class="runtime-indicator"
-          :class="{ ready: runtimeReady, running: anySessionRunning }"
-          :title="statusText"
-          aria-hidden="true"
-        ></span>
-      </button>
-    </aside>
-
-    <main class="workspace-main">
-      <header class="workspace-toolbar">
-        <div class="toolbar-group">
-          <button
-            class="toolbar-button"
-            type="button"
-            aria-label="切换侧栏"
-            title="切换侧栏"
-            :aria-pressed="sidebarVisible"
-            @click="sidebarVisible = !sidebarVisible"
-          >
-            <PanelLeft :size="21" />
-          </button>
-          <button
-            class="toolbar-button"
-            type="button"
-            aria-label="上一个会话"
-            title="上一个会话"
-            :disabled="!canNavigateBack"
-            @click="navigateSessions(1)"
-          >
-            <ChevronLeft :size="22" />
-          </button>
-          <button
-            class="toolbar-button"
-            type="button"
-            aria-label="下一个会话"
-            title="下一个会话"
-            :disabled="!canNavigateForward"
-            @click="navigateSessions(-1)"
-          >
-            <ChevronRight :size="22" />
-          </button>
-        </div>
-
-        <div class="toolbar-group toolbar-right">
-          <span class="toolbar-status" :title="statusText" aria-live="polite">
-            <span class="toolbar-status-dot" :class="{ ready: runtimeReady, running }"></span>
-            <span>{{ statusText }}</span>
-          </span>
-          <button
-            class="toolbar-button"
-            type="button"
-            aria-label="运行详情"
-            title="运行详情"
-            @click="showSessionDetails"
-          >
-            <SquareTerminal :size="21" />
-          </button>
-          <button
-            class="toolbar-button"
-            :class="{ selected: inspectorVisible }"
-            type="button"
-            aria-label="切换检查器"
-            title="切换检查器"
-            :aria-expanded="inspectorVisible"
-            @click="toggleInspector"
-          >
-            <PanelRight :size="21" />
-          </button>
-        </div>
-      </header>
-
-      <div class="canvas" :class="{ 'has-events': activeSession.events.length }">
-        <CodexWorkspace
-          v-show="activeModeId === 'codex'"
-          ref="codexWorkspace"
-          v-model:prompt="prompt"
-          v-model:permission-mode="activePermissionMode"
-          :project-path="selectedProjectPath"
-          :events="activeSession.events"
-          :running="running"
-          :status-text="statusText"
-          @update:project-path="handleCodexProjectChange"
-          @new-session="newSession"
-          @error="addEvent('error', $event)"
-          @submit="runTurn"
-        />
-        <PaperWorkspace
-          v-show="activeModeId === 'paper'"
-          :permission-mode="codexPermissionMode"
-        />
-        <LatexWorkspace
-          v-show="activeModeId === 'writing'"
-          :permission-mode="codexPermissionMode"
-        />
-        <PresentationWorkspace
-          v-show="activeModeId === 'slides'"
-          :permission-mode="codexPermissionMode"
-        />
-        <template
-          v-if="!['codex', 'paper', 'writing', 'slides'].includes(activeModeId)"
-        >
-        <svg
-          class="halftone-art"
-          :class="{ subtle: activeSession.events.length }"
-          viewBox="0 0 900 460"
-          aria-hidden="true"
-        >
-          <defs>
-            <pattern id="scibento-dot-grid" width="10" height="10" patternUnits="userSpaceOnUse">
-              <circle cx="5" cy="5" r="1.55" fill="#777777" />
-            </pattern>
-            <mask id="scibento-mark-mask">
-              <rect width="900" height="460" fill="black" />
-              <rect
-                x="333"
-                y="40"
-                width="234"
-                height="234"
-                rx="56"
-                fill="none"
-                stroke="white"
-                stroke-width="34"
-              />
-              <rect x="402" y="109" width="96" height="96" rx="22" fill="white" />
-            </mask>
-          </defs>
-          <ellipse cx="450" cy="220" rx="360" ry="176" fill="url(#scibento-dot-grid)" opacity="0.13" />
-          <rect
-            x="60"
-            y="15"
-            width="780"
-            height="420"
-            fill="url(#scibento-dot-grid)"
-            mask="url(#scibento-mark-mask)"
-            opacity="0.64"
+          <KeepAlive :max="8"
+            ><ResourceLibrary
+              @work="openWork"
+              @create-paper="createPaper"
+              @details="panel = false"
+              v-if="activeModeId === 'library'"
+              ref="libraryView"
+              :key="current.id + '/' + current.view"
+              :scope="current.project || ''"
+              :page="current.view || ''"
+              :panel="panel"
+              @open="openAsset"
+              @program="startProgram"
+              @attach="attach"
+              @many="appendReferences"
+              @project="savedProject"
+              @organize="organizing = { scope: current.project || '' }"
+              @navigate="go(library($event, current.project, current.title))"
+          /></KeepAlive>
+          <component
+            v-for="t in docTabs"
+            :key="t.id"
+            :is="t.kind === 'paper' ? PaperWorkspace : LatexWorkspace"
+            @settings="settingsOpen = true"
+            @attach="attach"
+            @open-asset="openAsset"
+            @create="createPaper"
+            @browse="browsing = true"
+            :ref="(d) => documentRef(t, d)"
+            v-show="t.id === current.id"
+            :active="
+              t.id === current.id &&
+              !settingsOpen &&
+              !palette &&
+              !picking &&
+              !draft
+            "
+            v-bind="
+              t.kind === 'writing'
+                ? { documentPending: !!(t.path || t.external) }
+                : {}
+            "
+            :compact="t.id === current.id && (panel || focus)"
+            :permission-mode="codexPermissionMode"
+            @entry="
+              (file: string) => {
+                const root = latexView?.project?.rootPath;
+                if (root)
+                  void openManuscript({
+                    ...directEntry(root + '/' + file, t.project || ''),
+                    root,
+                  });
+              }
+            "
+            @open-path="openPath"
+            @open-existing="openExisting(t, $event)"
+            @project-list="go(home)"
           />
-        </svg>
-
-        <section v-if="!activeSession.events.length" class="welcome-stage">
-          <h1>{{ activeMode.question }}</h1>
-        </section>
-
-        <section v-else class="conversation-view" aria-label="任务运行记录">
-          <header class="conversation-heading">
-            <div>
-              <span class="conversation-mode">
-                <component :is="activeMode.icon" :size="15" aria-hidden="true" />
-                {{ activeMode.label }}
-              </span>
-              <h1>{{ activeSession.title }}</h1>
-            </div>
-            <span v-if="activeSession.threadId" class="thread-chip" :title="activeSession.threadId">
-              {{ shortId(activeSession.threadId) }}
-            </span>
-          </header>
-          <div class="event-stream" aria-live="polite">
-            <article
-              v-for="event in activeSession.events"
-              :key="event.id"
-              class="event-row"
-              :class="event.kind"
+          <div v-if="activeModeId === 'file'" class="file-page">
+            <template v-if="activeFile"
+              ><h2>{{ activeFile.name }}</h2>
+              <button @click="attach(activeFile)">交给 Agent</button
+              ><button
+                @click="
+                  invoke('open_resource', {
+                    id: activeFile.id,
+                    editor:
+                      activeFile.origin !== 'bundle' &&
+                      !canLaunch(activeFile.path),
+                    folder: false,
+                  }).catch(report)
+                "
+              >
+                {{
+                  activeFile.origin === "bundle"
+                    ? "打开目录"
+                    : canLaunch(activeFile.path)
+                      ? "系统应用打开"
+                      : "VS Code"
+                }}</button
+              ><ResourcePreview
+                v-if="activeFile.origin !== 'bundle'"
+                :asset="activeFile"
+                detail
+            /></template>
+            <p v-else>资源暂不可用，请检查原始路径。</p>
+          </div>
+          <template v-if="activeModeId === 'artifact'"
+            ><ArtifactDetail @use="useVersion" @chat="showChat" />
+            <p v-if="!selected(detail)">正在检查成果版本与来源…</p></template
+          >
+        </div>
+        <section
+          class="agent-area side"
+          v-show="panel"
+          aria-label="当前页面 Agent"
+          @dragover.prevent
+          @drop.prevent="dropped"
+        >
+          <div class="resize" @pointerdown.prevent="resize($event, true)" />
+          <div class="agent-heading">
+            <span :title="current.title">{{
+              historyOpen ? "会话历史" : activeSession.title
+            }}</span>
+            <button title="新会话" @click="newSession()"><Plus /></button>
+            <button
+              title="会话历史"
+              :aria-expanded="historyOpen"
+              @click="historyOpen = !historyOpen"
             >
-              <time>{{ event.time }}</time>
-              <span class="event-icon">
-                <component :is="eventIcon(event.kind)" :size="15" aria-hidden="true" />
-              </span>
-              <p>{{ event.message }}</p>
-            </article>
+              <History />
+            </button>
+            <button title="关闭侧栏" @click="panel = false"><X /></button>
           </div>
-        </section>
-
-        <section class="composer-dock" aria-label="任务输入">
-          <div class="prompt-stack">
-            <div class="context-tray">
-              <button class="context-chip" type="button" @click="showSessionDetails">
-                <Monitor :size="18" aria-hidden="true" />
-                <span>此计算机</span>
-                <ChevronDown :size="15" aria-hidden="true" />
-              </button>
-              <button class="context-chip" type="button" @click="showSessionDetails">
-                <FolderOpen :size="18" aria-hidden="true" />
-                <span>选择项目</span>
-                <ChevronDown :size="15" aria-hidden="true" />
-              </button>
-              <span v-if="running" class="tray-working">
-                <LoaderCircle :size="14" class="spin" aria-hidden="true" />
-                {{ statusText }}
-              </span>
-            </div>
-
-            <div class="composer-box">
-              <label class="sr-only" for="task-prompt">{{ activeMode.label }}任务输入</label>
-              <textarea
-                id="task-prompt"
-                ref="promptElement"
-                v-model="prompt"
-                rows="1"
-                :placeholder="activeMode.placeholder"
-                :disabled="running"
-                @focus="quickMenuOpen = false"
-                @keydown.ctrl.enter.prevent="runTurn"
-                @keydown.meta.enter.prevent="runTurn"
-              ></textarea>
-
-              <div class="composer-footer">
-                <div class="composer-left">
-                  <div class="quick-menu-wrap">
-                    <button
-                      class="composer-icon-button"
-                      type="button"
-                      aria-label="更多操作"
-                      title="更多操作"
-                      :aria-expanded="quickMenuOpen"
-                      @click="quickMenuOpen = !quickMenuOpen"
-                    >
-                      <Plus :size="23" />
-                    </button>
-                    <div v-if="quickMenuOpen" class="quick-menu" role="menu">
-                      <button type="button" role="menuitem" @click="newSession">
-                        <Plus :size="16" aria-hidden="true" />
-                        <span>新建会话</span>
-                        <kbd>Ctrl N</kbd>
-                      </button>
-                      <button type="button" role="menuitem" @click="showSessionDetails">
-                        <Monitor :size="16" aria-hidden="true" />
-                        <span>运行环境</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <label class="mode-picker">
-                    <component :is="activeMode.icon" :size="18" aria-hidden="true" />
-                    <select
-                      :value="activeModeId"
-                      aria-label="任务类型"
-                      @change="chooseModeById"
-                    >
-                      <option
-                        v-for="mode in modes"
-                        :key="mode.id"
-                        :value="mode.id"
-                        :disabled="!isModeAvailable(mode.id)"
-                      >
-                        {{ mode.label }}
-                      </option>
-                    </select>
-                    <ChevronDown :size="15" aria-hidden="true" />
-                  </label>
-                </div>
-
-                <div class="composer-right">
-                  <span class="send-label">{{ running ? "正在生成…" : activeMode.action }}</span>
-                  <button
-                    class="send-button"
-                    type="button"
-                    :disabled="!canRun"
-                    :aria-label="running ? '正在运行任务' : activeMode.action"
-                    :title="running ? '正在运行任务' : activeMode.action"
-                    @click="runTurn"
+          <aside v-if="historyOpen" class="session-list">
+            <p v-if="!filteredSessions.length">暂无匹配会话</p>
+            <input v-model="sessionSearch" placeholder="搜索会话" />
+            <button @click="archive = !archive">
+              {{ archive ? "返回会话" : "查看已归档" }}
+            </button>
+            <div
+              v-for="s in filteredSessions"
+              :key="s.id"
+              class="session-line"
+              :class="{ chosen: s.id === activeSessionId }"
+            >
+              <input
+                v-if="renaming === s.id"
+                v-model="nameDraft"
+                @keydown.enter="rename(s)"
+                @blur="rename(s)"
+                @keydown.esc="renaming = ''"
+              />
+              <template v-else
+                ><button :title="s.title" @click="selectSession(s)">
+                  <span
+                    >{{ approvals.some((a) => a.sessionId === s.id) ? "● " : ""
+                    }}{{ s.title }}</span
                   >
-                    <LoaderCircle v-if="running" :size="21" class="spin" />
-                    <ArrowUp v-else :size="22" aria-hidden="true" />
-                  </button>
-                </div>
+                </button>
+                <button
+                  title="重命名"
+                  @click="
+                    renaming = s.id;
+                    nameDraft = s.title;
+                  "
+                >
+                  <PenLine />
+                </button>
+                <button
+                  :title="s.favorite ? '取消收藏会话' : '收藏会话'"
+                  @click="
+                    s.favorite = !s.favorite;
+                    saveSession(s);
+                  "
+                >
+                  <Star :fill="s.favorite ? 'currentColor' : 'none'" />
+                </button>
+                <button
+                  :title="archive ? '恢复' : '归档'"
+                  :disabled="
+                    s.status === 'running' ||
+                    approvals.some((a) => a.sessionId === s.id)
+                  "
+                  @click="
+                    s.archived = !s.archived;
+                    saveSession(s);
+                    if (s.archived && s.id === activeSessionId) newSession();
+                  "
+                >
+                  <Archive /></button
+              ></template>
+            </div>
+          </aside>
+
+          <CodexWorkspace
+            v-show="!historyOpen"
+            class="docked"
+            :key="activeSessionId"
+            ref="codexWorkspace"
+            :approvals="pending"
+            @decide="decide"
+            :events="activeSession.events"
+            :running="running"
+            :status-text="statusText"
+          >
+            <template v-if="activeModeId === 'writing'" #starters>
+              <div class="writing-starters">
+                <button
+                  v-for="task in [
+                    '润色这一段，保留原意',
+                    '检查数据与正文是否一致',
+                    '推荐可以引用的文献',
+                  ]"
+                  :key="task"
+                  @click="startWritingPrompt(task)"
+                >
+                  {{ task }}
+                </button>
               </div>
-            </div>
-          </div>
+            </template>
+            <template #results="{ run }">
+              <ArtifactCards
+                :items="outcomes.versions.filter((v) => v.run === run)"
+              />
+            </template>
+            <TurnComposer
+              :key="activeSessionId"
+              :locked="!!current.project"
+              :session="activeSessionId"
+              v-model:prompt="prompt"
+              v-model:approval="access.approval"
+              :scope="scope"
+              :directory="
+                currentProgram?.path ||
+                currentProject?.root ||
+                activeSession.localPath
+              "
+              :references="activeSession.references"
+              :running="running"
+              :stopping="operations[activeSession.id]?.stopping"
+              @mention="mention"
+              @scope="switchScope"
+              @stop="stopTurn"
+              @remove="removeMention"
+              @preview="openAsset"
+              ref="editor"
+              @submit="runTurn"
+            >
+              <div v-if="activeSession.reuse" class="context-line">
+                <button
+                  :disabled="running"
+                  @click="activeSession.reuse = undefined"
+                >
+                  {{ activeSession.revise ? "修改" : "引用" }} ·
+                  {{ selected(activeSession.reuse)?.title }} v{{
+                    selected(activeSession.reuse)?.version
+                  }}
+                  ×
+                </button>
+              </div>
+            </TurnComposer>
+          </CodexWorkspace>
         </section>
-        </template>
       </div>
-
-      <aside v-if="inspectorVisible" class="inspector-drawer" aria-label="运行检查器">
-        <header class="drawer-header">
-          <div>
-            <SquareTerminal :size="19" aria-hidden="true" />
-            <strong>运行详情</strong>
-          </div>
-          <button
-            type="button"
-            aria-label="关闭检查器"
-            title="关闭检查器"
-            @click="inspectorVisible = false"
-          >
-            <X :size="19" />
-          </button>
-        </header>
-
-        <div class="drawer-tabs" role="tablist" aria-label="检查器视图">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="inspectorTab === 'approval'"
-            :class="{ active: inspectorTab === 'approval' }"
-            @click="inspectorTab = 'approval'"
-          >
-            <ShieldCheck :size="15" aria-hidden="true" />
-            审批
-            <span v-if="pendingApprovalCount" class="tab-badge">{{ pendingApprovalCount }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="inspectorTab === 'session'"
-            :class="{ active: inspectorTab === 'session' }"
-            @click="inspectorTab = 'session'"
-          >
-            <Info :size="15" aria-hidden="true" />
-            会话
-          </button>
-        </div>
-
-        <div v-if="inspectorTab === 'approval'" class="drawer-content">
-          <div v-if="!approvals.length" class="drawer-empty">
-            <ShieldCheck :size="26" aria-hidden="true" />
-            <strong>暂无待确认请求</strong>
-          </div>
-          <article
-            v-for="approval in approvals"
-            :key="approval.requestId"
-            class="approval-card"
-          >
-            <div class="approval-heading">
-              <CircleAlert :size="17" aria-hidden="true" />
-              <strong>人工确认</strong>
-              <code>#{{ approval.requestId }}</code>
-            </div>
-            <p>{{ approval.humanSummary }}</p>
-            <div class="approval-actions">
-              <button
-                type="button"
-                :disabled="approval.busy"
-                @click="decide(approval, false)"
-              >
-                <X :size="15" aria-hidden="true" />
-                拒绝
-              </button>
-              <button
-                type="button"
-                class="approve"
-                :disabled="approval.busy"
-                @click="decide(approval, true)"
-              >
-                <Check :size="15" aria-hidden="true" />
-                允许
-              </button>
-            </div>
-          </article>
-        </div>
-
-        <div v-else class="drawer-content session-panel">
-          <dl>
-            <div>
-              <dt>会话状态</dt>
-              <dd>{{ sessionStatusLabel(activeSession.status) }}</dd>
-            </div>
-            <div>
-              <dt>线程 ID</dt>
-              <dd :title="activeSession.threadId ?? ''">{{ activeSession.threadId ?? "尚未创建" }}</dd>
-            </div>
-            <div>
-              <dt>回合 ID</dt>
-              <dd :title="activeSession.turnId ?? ''">{{ activeSession.turnId ?? "—" }}</dd>
-            </div>
-            <div>
-              <dt>审批策略</dt>
-              <dd>on-request</dd>
-            </div>
-            <div>
-              <dt>沙箱模式</dt>
-              <dd>workspace-write</dd>
-            </div>
-            <div>
-              <dt>运行事件</dt>
-              <dd>{{ activeSession.events.length }}</dd>
-            </div>
-          </dl>
-          <div class="environment-strip">
-            <Monitor :size="17" aria-hidden="true" />
-            <div>
-              <strong>隔离工作区</strong>
-              <span>CODEX_HOME · AGENTS.md · artifacts/</span>
-            </div>
-          </div>
-        </div>
-      </aside>
     </main>
+    <button
+      v-if="pendingApprovalCount && !pageApprovals"
+      class="approval-float"
+      @click="showApproval"
+    >
+      待审批 {{ pendingApprovalCount }}
+    </button>
+    <dialog
+      v-if="browsing"
+      v-modal
+      class="choose-entry"
+      @cancel="browsing = false"
+    >
+      <h2>打开论文</h2>
+      <button @click="browsePaper('tex')">选择 .tex 文件</button
+      ><button @click="browsePaper('folder')">打开工程文件夹</button
+      ><button @click="browsePaper('zip')">导入 ZIP 工程</button
+      ><button @click="browsing = false">取消</button>
+    </dialog>
+    <dialog
+      v-if="destination"
+      v-modal
+      class="choose-entry"
+      @cancel="destination = undefined"
+    >
+      <h2>插入论文</h2>
+      <button
+        v-for="p in papers.filter((p) => p.available)"
+        :key="p.path"
+        :title="p.path"
+        @click="enterPaper(p)"
+      >
+        {{ p.title }}
+      </button>
+      <button
+        v-if="!papers.length"
+        @click="
+          destination = undefined;
+          createPaper();
+        "
+      >
+        新建论文</button
+      ><button @click="destination = undefined">取消</button>
+    </dialog>
+    <CommandPalette
+      @paper="enterPaper"
+      @work="openWork"
+      v-if="palette"
+      :sessions="sessions"
+      :recent="recent"
+      @close="palette = false"
+      @action="action"
+      @go="resume"
+      @attach="attach"
+      @open="openAsset"
+      @chat="showChat"
+      @use="useVersion(selected($event)!)"
+    />
+    <dialog
+      v-if="pendingEntry"
+      v-modal
+      class="choose-entry"
+      @cancel="pendingEntry = undefined"
+    >
+      <h2>选择论文主文件</h2>
+      <button
+        v-for="p in pendingEntry.papers"
+        :key="p.path"
+        @click="openManuscript(p, pendingEntry.path)"
+      >
+        {{ p.title }} · {{ p.path.split(/[\\/]/).pop() }}
+      </button>
+      <button
+        @click="
+          openManuscript(directEntry(pendingEntry.path, pendingEntry.project))
+        "
+      >
+        将所选文件作为独立主文件
+      </button>
+      <button @click="pendingEntry = undefined">取消</button>
+    </dialog>
+    <dialog
+      v-if="paperDraft"
+      v-modal
+      class="choose-entry"
+      @cancel="paperDraft = undefined"
+    >
+      <form @submit.prevent="savePaper">
+        <h2>新建论文</h2>
+        <input
+          v-model.trim="paperDraft.name"
+          placeholder="论文名称"
+          aria-label="论文名称"
+          required
+          autofocus
+        />
+        <div class="paper-templates" role="group" aria-label="模板">
+          <button
+            v-for="t in [
+              ['zh_article', '中文期刊'],
+              ['en_article', '英文期刊'],
+              ['thesis', '学位论文'],
+            ] as const"
+            :key="t[0]"
+            type="button"
+            :aria-pressed="t[0] === paperDraft.template"
+            @click="paperDraft.template = t[0]"
+          >
+            <i :class="t[0]"></i>{{ t[1] }}
+          </button>
+        </div>
+        <button type="button" @click="choosePaperLocation">
+          {{ paperDraft.root || "保存位置 · 应用论文库" }}
+        </button>
+        <p v-if="paperDraft.error">{{ paperDraft.error }}</p>
+        <button type="submit" :disabled="creatingPaper">创建</button
+        ><button type="button" @click="paperDraft = undefined">取消</button>
+      </form>
+    </dialog>
+    <ProjectDialog @saved="savedProject" />
+    <Organizer
+      v-if="organizing"
+      v-bind="organizing"
+      @close="organizing = undefined"
+    />
+    <ResourcePicker
+      v-if="picking"
+      @use="useVersion"
+      :project="scope"
+      :selected="activeSession.references"
+      :current="workspaceContext"
+      @current="
+        picking = false;
+        attachCurrent();
+      "
+      @close="
+        picking = false;
+        pickingOffset = undefined;
+      "
+      @add="attachMany"
+    />
+    <button
+      v-if="notice"
+      class="research-notice"
+      role="alert"
+      @click="notice = ''"
+    >
+      {{ notice }}
+    </button>
     <SettingsDialog :open="settingsOpen" @close="settingsOpen = false" />
   </div>
 </template>
 
 <style>
+.writing-starters {
+  display: grid;
+  gap: 8px;
+  pointer-events: auto;
+}
+.writing-starters button {
+  color: var(--text);
+  background: var(--surface);
+  padding: 9px 13px;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.writing-starters button:hover {
+  color: var(--focus);
+}
+.paper-templates {
+  display: flex;
+  gap: 8px;
+}
+.choose-entry .paper-templates button {
+  text-align: center;
+  border: 1px solid var(--app-border);
+  font-size: 13px;
+}
+.choose-entry .paper-templates button[aria-pressed="true"] {
+  border-color: var(--focus);
+  background: var(--tint);
+  color: var(--focus);
+}
+.paper-templates i {
+  display: block;
+  width: 42px;
+  height: 54px;
+  background: white;
+  margin: 2px auto 10px;
+  padding: 7px;
+  box-shadow: 0 1px 4px #0003;
+}
+.paper-templates i::before,
+.paper-templates i::after {
+  content: "";
+  display: block;
+  margin: 0 auto 5px;
+  width: 72%;
+  height: 3px;
+  background: #485650;
+}
+.paper-templates i::after {
+  width: 100%;
+  height: 28px;
+  background: repeating-linear-gradient(#b7bfbb 0 1px, transparent 1px 4px);
+}
+.paper-templates .en_article::after {
+  mask: linear-gradient(to right, black 46%, transparent 46% 54%, black 54%);
+}
+.paper-templates .thesis::before {
+  margin-top: 9px;
+}
+.paper-templates .thesis::after {
+  width: 55%;
+  height: 6px;
+  margin-top: 14px;
+}
+.choose-entry {
+  margin: auto;
+  width: min(430px, 92vw);
+  padding: 22px;
+  background: var(--bg);
+  border: 1px solid var(--app-border);
+  color: var(--text);
+  border-radius: 16px;
+}
+.choose-entry::backdrop {
+  background: #1116;
+}
+.choose-entry button,
+.choose-entry input,
+.choose-entry select {
+  display: block;
+  margin-top: 12px;
+  background: var(--surface);
+  color: inherit;
+  text-align: left;
+  width: 100%;
+  padding: 10px;
+  border-radius: 7px;
+}
+.choose-entry button:hover,
+.choose-entry button[type="submit"] {
+  background: var(--tint);
+  color: var(--focus);
+  cursor: pointer;
+}
+
 :root {
   color-scheme: dark;
   font-family: "Inter", "HarmonyOS Sans SC", sans-serif;
@@ -1594,1293 +2324,100 @@ textarea:focus-visible {
   white-space: nowrap;
   border: 0;
 }
-</style>
 
-<style scoped>
-.app-shell {
-  display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
-  grid-template-rows: 36px minmax(0, 1fr);
-  width: 100%;
-  height: 100vh;
+.research-folder span {
+  text-overflow: ellipsis;
+  white-space: nowrap;
   overflow: hidden;
-  background: var(--bg);
 }
-
-.app-shell.sidebar-collapsed {
-  grid-template-columns: 0 minmax(0, 1fr);
+.research-folder.chosen,
+.agent-toggle.chosen {
+  color: var(--focus);
+  background: var(--surface);
 }
-
-.window-topbar {
-  z-index: 100;
+.chat-heading {
+  margin-top: 16px;
+}
+.agent-toggle,
+.context-line select,
+.context-line button,
+.research-notice {
   display: flex;
-  grid-row: 1;
-  grid-column: 1 / -1;
   align-items: center;
-  min-width: 0;
-  height: 36px;
-  padding-left: 14px;
-  border-bottom: 1px solid #292929;
-  background: var(--app-sidebar);
-  user-select: none;
-}
-
-.window-brand {
-  display: flex;
-  flex: none;
-  align-items: center;
-  min-width: 0;
-  padding: 0 4px;
-  pointer-events: none;
-}
-
-.window-wordmark {
-  color: #f5f5f5;
-  font-size: 14px;
-  font-weight: 720;
-  line-height: 1;
-}
-
-.topbar-icon-button {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  margin-left: 7px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #8f8f8f;
-  box-shadow: none;
-}
-
-.topbar-icon-button:hover {
-  background: #2c2c2c;
-  color: #ededed;
-}
-
-.window-drag-space {
-  flex: 1;
-  align-self: stretch;
-  min-width: 24px;
-}
-
-.window-controls {
-  display: flex;
-  flex: none;
-  align-self: stretch;
-}
-
-.window-control {
-  width: 46px;
-  height: 36px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: #a4a4a4;
-  box-shadow: none;
-  transform: none;
-}
-
-.window-control:hover {
-  background: #2e2e2e;
-  color: #f4f4f4;
-}
-
-.window-control:active {
-  transform: none;
-}
-
-.window-control.close-control:hover {
-  background: #c42b1c;
-  color: #fff;
-}
-
-.window-control:focus-visible {
-  outline-offset: -2px;
-}
-
-.sidebar {
-  display: flex;
-  grid-row: 2;
-  grid-column: 1;
-  flex-direction: column;
-  min-width: 250px;
-  min-height: 0;
-  padding: 12px 16px;
-  overflow: hidden;
-  background: var(--app-sidebar);
-  border-right: 1px solid var(--app-border);
-}
-
-.sidebar-collapsed .sidebar {
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.toolbar-button,
-.drawer-header button {
-  display: grid;
-  flex: none;
-  place-items: center;
+  gap: 6px;
   border: 0;
   border-radius: 8px;
-  background: transparent;
-  color: #a4a4a4;
-  cursor: pointer;
-  transition:
-    background-color 160ms ease,
-    color 160ms ease;
-}
-
-.toolbar-button:hover:not(:disabled),
-.drawer-header button:hover {
-  background: #303030;
-  color: #f1f1f1;
-}
-
-.sidebar-search {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) 24px;
-  align-items: center;
-  gap: 7px;
-  min-height: 40px;
-  margin: 2px 4px 8px;
-  padding: 0 8px 0 11px;
-  border: 1px solid var(--app-border-strong);
-  border-radius: 10px;
-  background: #262626;
   color: var(--text-muted);
-}
-
-.sidebar-search input {
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: 14px;
-}
-
-.sidebar-search input::placeholder {
-  color: #858585;
-}
-
-.sidebar-search button {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-subtle);
-  cursor: pointer;
-}
-
-.primary-nav {
-  display: grid;
-  gap: 2px;
-  margin-top: 4px;
-}
-
-.primary-nav-item {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  width: 100%;
-  min-height: 41px;
-  padding: 0 17px;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  color: #d0d0d0;
-  cursor: pointer;
-  font-size: 16px;
-  font-weight: 450;
-  text-align: left;
-  transition:
-    background-color 160ms ease,
-    color 160ms ease;
-}
-
-.primary-nav-item svg {
-  flex: none;
-  color: #a7a7a7;
-  transition: color 160ms ease;
-}
-
-.primary-nav-item:hover {
-  background: #292929;
-  color: #f1f1f1;
-}
-
-.primary-nav-item.active {
-  background: #373737;
-  color: #fff;
-  font-weight: 560;
-}
-
-.primary-nav-item.active svg {
-  color: #d8e2ff;
-}
-
-.primary-nav-item:disabled,
-.primary-nav-item:disabled:hover {
-  background: transparent;
-  color: #666;
-  cursor: not-allowed;
-}
-
-.primary-nav-item:disabled svg {
-  color: #5c5c5c;
-}
-
-.nav-unavailable {
-  margin-left: auto;
-  color: #666;
-  font-size: 11px;
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-.projects-panel {
-  min-height: 0;
-  margin-top: 14px;
-  overflow: auto;
-  border-top: 1px solid #303030;
-  padding-top: 12px;
-}
-
-.projects-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 32px;
-  padding: 0 12px 4px 16px;
-  color: #b7b7b7;
-  font-size: 15px;
-  font-weight: 540;
-}
-
-.projects-heading button {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  place-items: center;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: #b7b7b7;
-  cursor: pointer;
-}
-
-.projects-heading button:hover:not(:disabled) {
-  background: #2f2f2f;
-  color: #fff;
-}
-
-.projects-heading button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-.project-folder {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) 16px;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 38px;
-  padding: 0 13px 0 15px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: #c9c9c9;
-  cursor: pointer;
-  font-size: 15px;
-  text-align: left;
-}
-
-.project-folder:hover {
-  background: #292929;
-}
-
-.folder-chevron {
-  color: #888;
-  transition: transform 160ms ease;
-}
-
-.folder-chevron.expanded {
-  transform: rotate(180deg);
-}
-
-.project-sessions {
-  display: grid;
-  gap: 2px;
-  padding: 2px 0 6px 28px;
-}
-
-.project-session {
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr) 16px;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 38px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: #bcbcbc;
-  cursor: pointer;
-  font-size: 14px;
-  text-align: left;
-}
-
-.project-session:hover:not(:disabled) {
-  background: #292929;
-  color: #f1f1f1;
-}
-
-.project-session.active {
-  background: #2d2d2d;
-  color: #fff;
-}
-
-.project-session:disabled:not(.active) {
-  cursor: default;
-  opacity: 0.55;
-}
-
-.session-indicator {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #777;
-}
-
-.session-indicator.running {
-  background: var(--warning);
-}
-
-.session-indicator.completed {
-  background: var(--success);
-}
-
-.session-indicator.error {
-  background: var(--danger);
-}
-
-.project-session-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.search-empty {
-  margin: 8px 10px;
-  color: var(--text-subtle);
+  background: var(--surface);
+  padding: 7px 10px;
   font-size: 13px;
-}
-
-.settings-row {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) 10px;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  margin-top: auto;
-  padding: 0 15px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: #bdbdbd;
   cursor: pointer;
-  font-size: 15px;
-  text-align: left;
 }
-
-.settings-row:hover {
-  background: #292929;
-  color: #fff;
+.agent-toggle:hover,
+.context-line button:hover {
+  background: var(--surface-hover);
 }
-
-.runtime-indicator {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #707070;
-}
-
-.runtime-indicator.ready {
-  background: var(--success);
-}
-
-.runtime-indicator.running {
-  background: var(--warning);
-}
-
-.workspace-main {
-  position: relative;
-  display: grid;
-  grid-row: 2;
-  grid-column: 2;
-  grid-template-rows: 64px minmax(0, 1fr);
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  background: var(--bg);
-}
-
-.workspace-toolbar {
-  position: relative;
-  z-index: 12;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-width: 0;
-  padding: 0 20px 0 16px;
-  background: var(--bg);
-}
-
-.toolbar-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.toolbar-button {
-  width: 40px;
-  height: 40px;
-}
-
-.toolbar-button:disabled {
-  cursor: default;
-  opacity: 0.28;
-}
-
-.toolbar-button.selected {
-  background: #303030;
-  color: #dfe6ff;
-}
-
-.toolbar-right {
-  min-width: 0;
-}
-
-.toolbar-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 230px;
-  margin-right: 7px;
-  overflow: hidden;
-  color: #9e9e9e;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.toolbar-status-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #777;
-}
-
-.toolbar-status-dot.ready {
-  background: var(--success);
-}
-
-.toolbar-status-dot.running {
-  background: var(--warning);
-}
-
-.canvas {
-  position: relative;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.halftone-art {
-  position: absolute;
-  z-index: 0;
-  top: clamp(32px, 8vh, 96px);
+.research-notice {
+  position: fixed;
+  bottom: 22px;
   left: 50%;
-  width: min(900px, 72vw);
-  height: auto;
-  pointer-events: none;
   transform: translateX(-50%);
-  transition: opacity 220ms ease;
-}
-
-.halftone-art.subtle {
-  opacity: 0.2;
-}
-
-.welcome-stage {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  min-height: 0;
-  padding: 0 32px clamp(230px, 31vh, 315px);
-  text-align: center;
-}
-
-.welcome-stage h1 {
-  max-width: 760px;
-  margin: 0;
-  color: #f4f4f4;
-  font-size: clamp(32px, 3vw, 44px);
-  font-weight: 650;
-  line-height: 1.25;
-  text-wrap: balance;
-}
-
-.conversation-view {
-  position: relative;
-  z-index: 1;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-width: 0;
-  min-height: 0;
-  padding: 18px 44px 218px;
-}
-
-.conversation-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 18px;
-  width: min(980px, 100%);
-  margin: 0 auto 15px;
-}
-
-.conversation-mode {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 5px;
-  color: #aebbe8;
-  font-size: 13px;
-  font-weight: 560;
-}
-
-.conversation-heading h1 {
-  margin: 0;
+  z-index: 300;
+  max-width: 80vw;
+  padding: 12px 18px;
   color: var(--text);
-  font-size: 24px;
-  font-weight: 640;
-  line-height: 1.3;
-}
-
-.thread-chip {
-  flex: none;
-  padding: 5px 8px;
-  border: 1px solid var(--app-border);
-  border-radius: 7px;
-  background: #262626;
-  color: #aaa;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 11px;
-}
-
-.event-stream {
-  width: min(980px, 100%);
-  min-height: 0;
-  margin: 0 auto;
-  overflow: auto;
-  border-top: 1px solid var(--app-border);
-}
-
-.event-row {
-  display: grid;
-  grid-template-columns: 58px 28px minmax(0, 1fr);
-  align-items: start;
-  gap: 10px;
-  padding: 13px 10px;
-  border-bottom: 1px solid #303030;
-  color: #d8d8d8;
-  font-size: 15px;
-  line-height: 1.55;
-}
-
-.event-row time {
-  padding-top: 3px;
-  color: #939393;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 12px;
-}
-
-.event-icon {
-  display: grid;
-  width: 25px;
-  height: 25px;
-  place-items: center;
-  border-radius: 7px;
-  background: #303030;
-  color: #b8b8b8;
-}
-
-.event-row p {
-  margin: 0;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.event-row.user {
-  border-left: 2px solid #6584ec;
-  background: #23262f;
-}
-
-.event-row.user .event-icon {
-  background: #303a5c;
-  color: #b7c7ff;
-}
-
-.event-row.progress .event-icon {
-  color: #b9c8ff;
-}
-
-.event-row.complete .event-icon {
-  background: #243a34;
-  color: #8fd8c2;
-}
-
-.event-row.error {
-  color: #f0aaa3;
-}
-
-.event-row.error .event-icon {
-  background: #402b2a;
-  color: #ffb2aa;
-}
-
-.composer-dock {
-  position: absolute;
-  z-index: 8;
-  right: 0;
-  bottom: 30px;
-  left: 0;
-  padding: 0 28px;
-  pointer-events: none;
-}
-
-.prompt-stack {
-  width: min(800px, 100%);
-  margin: 0 auto;
-  pointer-events: auto;
-}
-
-.context-tray {
-  position: relative;
-  z-index: 0;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: calc(100% - 34px);
-  min-height: 40px;
-  margin: 0 auto -8px;
-  padding: 0 20px 8px;
-  border: 1px solid #3a3a3a;
-  border-bottom: 0;
-  border-radius: 18px 18px 0 0;
-  background: #292929;
-}
-
-.context-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: #d6d6d6;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 520;
-  transition: background-color 150ms ease;
-}
-
-.context-chip svg:last-child {
-  color: #9c9c9c;
-}
-
-.context-chip:hover {
-  background: #353535;
-}
-
-.tray-working {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  margin-left: auto;
-  overflow: hidden;
-  color: #c3ccf3;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.composer-box {
-  position: relative;
-  z-index: 1;
-  overflow: visible;
-  border: 1px solid #444;
-  border-radius: 24px;
-  background: #323232;
-  box-shadow: 0 14px 36px rgb(0 0 0 / 28%);
-  transition:
-    border-color 160ms ease,
-    box-shadow 160ms ease;
-}
-
-.composer-box:focus-within {
-  border-color: #596fc0;
-  box-shadow:
-    0 14px 36px rgb(0 0 0 / 28%),
-    0 0 0 3px rgb(68 107 228 / 16%);
-}
-
-.composer-box textarea {
-  display: block;
-  width: 100%;
-  min-height: 44px;
-  max-height: 140px;
-  resize: vertical;
-  padding: 12px 22px 3px;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: #f1f1f1;
-  font-size: 16px;
-  line-height: 1.55;
-  user-select: text;
-}
-
-.composer-box textarea::placeholder {
-  color: #989898;
-}
-
-.composer-box textarea:disabled {
-  cursor: wait;
-  opacity: 0.68;
-}
-
-.composer-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 2px 12px 7px 12px;
-}
-
-.composer-left,
-.composer-right {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.quick-menu-wrap {
-  position: relative;
-}
-
-.composer-icon-button {
-  display: grid;
-  width: 36px;
-  height: 36px;
-  padding: 0;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: #ddd;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    transform 100ms ease;
-}
-
-.composer-icon-button:hover {
-  background: #414141;
-}
-
-.composer-icon-button:active {
-  transform: scale(0.96);
-}
-
-.quick-menu {
-  position: absolute;
-  z-index: 30;
-  bottom: calc(100% + 10px);
-  left: 0;
-  display: grid;
-  gap: 3px;
-  width: 220px;
-  padding: 6px;
   border: 1px solid var(--app-border-strong);
-  border-radius: 12px;
-  background: #292929;
-  box-shadow: 0 14px 34px rgb(0 0 0 / 36%);
+  box-shadow: 0 5px 25px #0004;
 }
-
-.quick-menu button {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-  min-height: 38px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: #ddd;
-  cursor: pointer;
-  font-size: 14px;
-  text-align: left;
-}
-
-.quick-menu button:hover {
-  background: #3a3a3a;
-  color: #fff;
-}
-
-.quick-menu kbd {
-  color: #949494;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 11px;
-}
-
-.mode-picker {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 12px;
-  border-radius: 12px;
-  background: transparent;
-  color: #d8d8d8;
-  cursor: pointer;
-  transition: background-color 150ms ease;
-}
-
-.mode-picker:hover {
-  background: #414141;
-}
-
-.mode-picker svg {
-  flex: none;
-  pointer-events: none;
-}
-
-.mode-picker svg:last-child {
-  color: #a4a4a4;
-}
-
-.mode-picker select {
-  min-width: 82px;
-  padding: 0 14px 0 0;
-  border: 0;
-  outline: 0;
-  appearance: none;
-  background: transparent;
-  color: #d8d8d8;
-  cursor: pointer;
-  font-size: 15px;
-}
-
-.mode-picker select option {
-  background: #292929;
-  color: #f0f0f0;
-}
-
-.send-label {
-  color: #a4a4a4;
-  font-size: 14px;
-  white-space: nowrap;
-}
-
-.send-button {
-  display: grid;
-  flex: none;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: var(--brand);
-  color: #fff;
-  cursor: pointer;
-  transition:
-    background-color 150ms ease,
-    opacity 150ms ease,
-    transform 100ms ease;
-}
-
-.send-button:hover:not(:disabled) {
-  background: var(--brand-hover);
-}
-
-.send-button:active:not(:disabled) {
-  transform: scale(0.95);
-}
-
-.send-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.62;
-}
-
-.inspector-drawer {
-  position: absolute;
-  z-index: 20;
-  top: 72px;
-  right: 16px;
-  bottom: 20px;
-  display: grid;
-  grid-template-rows: 52px auto minmax(0, 1fr);
-  width: min(370px, calc(100% - 32px));
-  overflow: hidden;
-  border: 1px solid #444;
-  border-radius: 16px;
-  background: #272727;
-  box-shadow: 0 22px 54px rgb(0 0 0 / 42%);
-}
-
-.drawer-header {
+.context-line {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 14px 0 17px;
-  border-bottom: 1px solid var(--app-border);
-}
-
-.drawer-header div {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.drawer-header strong {
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.drawer-header button {
-  width: 34px;
-  height: 34px;
-}
-
-.drawer-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  margin: 11px 12px 8px;
-  padding: 4px;
-  border-radius: 11px;
-  background: #1f1f1f;
-}
-
-.drawer-tabs button {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 36px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: #aaa;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 560;
-}
-
-.drawer-tabs button.active {
-  background: #383838;
-  color: #fff;
-}
-
-.tab-badge {
-  min-width: 19px;
-  padding: 1px 5px;
-  border-radius: 10px;
-  background: #c85c4e;
-  color: #fff;
-  font-size: 11px;
-  line-height: 1.35;
-}
-
-.drawer-content {
-  min-height: 0;
+  gap: 5px;
   overflow: auto;
-  padding: 8px 12px 16px;
-}
-
-.drawer-empty {
-  display: flex;
-  align-items: center;
-  flex-direction: column;
-  padding: 56px 20px;
-  color: #888;
-  text-align: center;
-}
-
-.drawer-empty svg {
-  margin-bottom: 12px;
-  color: #858585;
-}
-
-.drawer-empty strong {
-  color: #bdbdbd;
-  font-size: 14px;
-  font-weight: 560;
-}
-
-.approval-card {
-  margin-bottom: 11px;
-  padding: 14px;
-  border: 1px solid #61463f;
-  border-left: 3px solid #d56b4f;
-  border-radius: 11px;
-  background: #302625;
-}
-
-.approval-heading {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: #f0ac8c;
-}
-
-.approval-heading strong {
-  margin-right: auto;
-  font-size: 13px;
-}
-
-.approval-heading code {
-  padding: 2px 6px;
-  border: 1px solid #66514a;
-  border-radius: 5px;
-  background: #3a2c29;
-  color: #d6b8ad;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 10px;
-}
-
-.approval-card p {
-  margin: 11px 0 13px;
-  overflow-wrap: anywhere;
-  color: #ede3df;
-  font-size: 14px;
-  line-height: 1.55;
-  user-select: text;
-}
-
-.approval-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.approval-actions button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 38px;
-  border: 1px solid #5c514d;
-  border-radius: 8px;
-  background: #3a3533;
-  color: #e6d6d0;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.approval-actions button:hover:not(:disabled) {
-  background: #493e3b;
-}
-
-.approval-actions button.approve {
-  border-color: #b95641;
-  background: #b95641;
-  color: #fff;
-}
-
-.approval-actions button.approve:hover:not(:disabled) {
-  background: #c9644e;
-}
-
-.approval-actions button:disabled {
-  cursor: wait;
-  opacity: 0.55;
-}
-
-.session-panel dl {
-  margin: 0;
-  border-top: 1px solid var(--app-border);
-}
-
-.session-panel dl div {
-  display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
-  gap: 10px;
-  padding: 12px 4px;
-  border-bottom: 1px solid var(--app-border);
-  font-size: 13px;
-}
-
-.session-panel dt {
-  color: #9c9c9c;
-}
-
-.session-panel dd {
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  color: #dedede;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  margin-bottom: 5px;
   font-size: 12px;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  user-select: text;
+  color: var(--text-subtle);
 }
-
-.environment-strip {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 15px;
-  padding: 12px;
-  border: 1px solid #424c46;
-  border-radius: 10px;
-  background: #222b27;
-  color: #8ccab7;
-}
-
-.environment-strip div {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.environment-strip strong {
-  color: #cde2da;
-  font-size: 13px;
-  font-weight: 620;
-}
-
-.environment-strip span {
-  margin-top: 2px;
+.context-line button {
+  flex: 0 0 auto;
+  font-size: 12px;
+  max-width: 240px;
   overflow: hidden;
-  color: #8ea69d;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  padding: 6px 9px;
 }
-
-.spin {
-  animation: spin 0.9s linear infinite;
+.context-line span {
+  margin-left: auto;
 }
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+.docked .codex-welcome h1 {
+  font-size: 23px;
 }
-
-@media (max-width: 1100px) {
-  .app-shell {
-    grid-template-columns: 224px minmax(0, 1fr);
-  }
-
-  .sidebar {
-    min-width: 224px;
-  }
-
-  .welcome-stage h1 {
-    font-size: 32px;
-  }
-
-  .conversation-view {
-    padding-right: 30px;
-    padding-left: 30px;
-  }
+.docked .codex-composer-dock {
+  padding: 0 12px;
+  bottom: 12px;
 }
-
-@media (max-width: 860px) {
-  .app-shell {
-    grid-template-columns: 0 minmax(0, 1fr);
-  }
-
-  .sidebar {
-    visibility: hidden;
-    pointer-events: none;
-  }
-
-  .toolbar-status {
-    display: none;
-  }
-
-  .composer-dock {
-    padding: 0 16px;
-  }
-
-  .send-label {
-    display: none;
-  }
+.docked .codex-event-stream {
+  padding: 12px;
 }
-
-@media (max-height: 720px) {
-  .halftone-art {
-    top: 22px;
-    width: min(760px, 64vw);
-  }
-
-  .welcome-stage {
-    padding-bottom: 224px;
-  }
-
-  .welcome-stage h1 {
-    font-size: 30px;
-  }
-
-  .composer-dock {
-    bottom: 24px;
-  }
-
-  .composer-box textarea {
-    min-height: 48px;
-    padding-top: 12px;
-  }
+.docked .codex-context-chip.machine,
+.docked .codex-native-label,
+.docked .codex-tray-working,
+.docked .codex-send-label {
+  display: none;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
+.docked .codex-context-tray {
+  width: 98%;
+}
+.docked .codex-context-chip.project {
+  min-width: 0;
+  flex: 1;
+}
+.docked .codex-context-chip.project span {
+  max-width: 96px;
+}
+.docked .codex-halftone {
+  width: 100%;
 }
 </style>
+
+<style src="./styles/desk.css"></style>

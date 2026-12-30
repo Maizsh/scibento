@@ -42,6 +42,7 @@
     "targets": "all",
     "externalBin": [
       "binaries/codex",
+      "binaries/codex-code-mode-host",
       "binaries/tectonic",
       "binaries/uv"
     ],

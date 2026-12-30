@@ -264,10 +264,9 @@ async function importPptx(sourcePath: string) {
   }
 }
 
+const emitWorkspace=defineEmits<{"open-existing":[id:string];"project-list":[]}>()
 function returnHome() {
-  proposalMarkdown.value = null;
-  editError.value = "";
-  homeVisible.value = true;
+  emitWorkspace("project-list")
 }
 
 function selectSlide(index: number) {
@@ -545,6 +544,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unlistenDelta?.();
 });
+defineExpose({ editRunning,pending:computed(()=>proposalMarkdown.value!==null),openProjectFromHome, importPptx, project, homeVisible, activeSlideIndex });
 </script>
 
 <template>
@@ -555,7 +555,7 @@ onBeforeUnmount(() => {
       :loading="homeLoading"
       :busy="homeBusy"
       :error="homeError"
-      @open="openProjectFromHome"
+      @open="emitWorkspace('open-existing',$event)"
       @create="createProject"
       @import-pptx="importPptx"
     />

@@ -156,19 +156,25 @@ watch(searchQuery, () => {
 watch(
   () => props.document?.id,
   () => {
-    currentPage.value = 1;
-    fitMode.value = true;
+    const progress=JSON.parse(localStorage.getItem("paper.progress."+props.document?.id)||"null")
+    currentPage.value=progress?.page||1
+    fitMode.value=progress?.fit??true
+    scale.value=progress?.scale||1.15
     sidePanel.value = null;
     searchOpen.value = false;
     searchQuery.value = "";
-    void nextTick(updateFitScale);
+    void nextTick(()=>{if(fitMode.value)updateFitScale();if(progress)jumpToPage(progress.page,false)});
   },
 );
 
+watch([currentPage,scale,fitMode,pageCount],()=>{
+ const doc=props.document
+ if(doc&&pageCount.value)localStorage.setItem("paper.progress."+doc.id,JSON.stringify({page:currentPage.value,total:pageCount.value,fit:fitMode.value,scale:scale.value,path:doc.sourcePath}))
+},{flush:"post"})
 watch(
   () => pages.value.length,
   () => {
-    void nextTick(updateFitScale);
+    if(fitMode.value)void nextTick(updateFitScale);
   },
 );
 
@@ -197,6 +203,7 @@ defineExpose({ jumpToPage });
       <div class="reader-toolbar-group document-group">
         <slot name="drag-handle" />
         <button
+          v-if="document"
           class="reader-tool-button open-button"
           type="button"
           title="打开 PDF"
@@ -282,6 +289,7 @@ defineExpose({ jumpToPage });
         </button>
         <button
           class="reader-tool-button"
+          v-if="document.outline.length"
           :class="{ active: sidePanel === 'outline' }"
           type="button"
           aria-label="论文目录"
@@ -293,6 +301,7 @@ defineExpose({ jumpToPage });
         </button>
         <button
           class="reader-tool-button"
+          v-if="document.figures.length"
           :class="{ active: sidePanel === 'figures' }"
           type="button"
           aria-label="图表列表"

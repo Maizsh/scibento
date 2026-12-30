@@ -73,6 +73,30 @@ const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const { appearance, setAppearance } = useAppearance();
 
+interface RuntimeSettings {
+  selected: string;
+  options: { id: string; label: string; available: boolean }[];
+}
+
+const runtimes = ref<RuntimeSettings | null>(null);
+const runtimeBusy = ref(false);
+const runtimeError = ref("");
+
+async function updateRuntime(id?: string) {
+  if (runtimeBusy.value) return;
+  runtimeBusy.value = true;
+  runtimeError.value = "";
+  try {
+    runtimes.value = id
+      ? await invoke<RuntimeSettings>("set_agent_runtime", { id })
+      : await invoke<RuntimeSettings>("agent_runtimes");
+  } catch (error) {
+    runtimeError.value = errorMessage(error);
+  } finally {
+    runtimeBusy.value = false;
+  }
+}
+
 const panelElement = ref<HTMLDivElement | null>(null);
 const closeButton = ref<HTMLButtonElement | null>(null);
 const layer = ref<"normal" | "geek">("normal");
@@ -554,6 +578,7 @@ watch(
     if (!open) {
       return;
     }
+    void updateRuntime();
     layer.value = "normal";
     expanded.value = null;
     configError.value = "";
@@ -603,7 +628,7 @@ onUnmounted(() => {
         :class="{ geek: layer === 'geek' }"
         role="dialog"
         aria-modal="true"
-        :aria-label="layer === 'normal' ? '设置' : '极客配置'"
+        :aria-label="layer === 'normal' ? '设置' : '模型与 API 配置'"
         tabindex="-1"
       >
         <template v-if="layer === 'normal'">
@@ -710,6 +735,30 @@ onUnmounted(() => {
               </div>
 
               <div class="settings-entry appearance-entry">
+                <span class="entry-icon"><Server :size="21" aria-hidden="true" /></span>
+                <div>
+                  <span class="entry-label">Agent 引擎</span>
+                  <p class="runtime-hint">用于新会话和独立任务</p>
+                </div>
+                <div v-if="runtimes && runtimes.options.filter(o => o.available).length > 1" class="runtime-options" role="group" aria-label="默认 Agent 引擎">
+                  <button
+                    v-for="option in runtimes.options.filter(o => o.available)"
+                    :key="option.id"
+                    type="button"
+                    :disabled="runtimeBusy || !option.available"
+                    :aria-pressed="option.id === runtimes.selected"
+                    :title="option.label"
+                    @click="updateRuntime(option.id)"
+                  >
+                    {{ option.id === "dsh" ? "DSH" : option.label }}{{ option.available ? "" : " · 未接入" }}
+                  </button>
+                </div>
+                <span v-else-if="runtimes">{{ runtimes.options.find(o => o.id === runtimes?.selected)?.label }}</span>
+                <span v-else-if="runtimeBusy">读取中…</span>
+              </div>
+              <p v-if="runtimeError" class="entry-detail" role="alert">{{ runtimeError }}</p>
+
+              <div class="settings-entry appearance-entry">
                 <span class="entry-icon"><Sun :size="21" aria-hidden="true" /></span>
                 <span class="entry-label">外观切换</span>
                 <div class="appearance-switch" role="group" aria-label="外观切换">
@@ -735,7 +784,7 @@ onUnmounted(() => {
                 @click="toggleSection('support')"
               >
                 <span class="entry-icon"><LifeBuoy :size="21" aria-hidden="true" /></span>
-                <span class="entry-label">联系我的 IT 客服</span>
+                <span class="entry-label">联系技术支持</span>
                 <ChevronRight
                   :size="18"
                   class="entry-chevron"
@@ -787,7 +836,7 @@ onUnmounted(() => {
             <footer class="normal-footer">
               <button class="geek-entry" type="button" @click="switchLayer('geek')">
                 <Terminal :size="15" aria-hidden="true" />
-                <span>极客配置</span>
+                <span>模型与 API 配置</span>
                 <ArrowRight :size="14" aria-hidden="true" />
               </button>
             </footer>
@@ -806,7 +855,7 @@ onUnmounted(() => {
               <ChevronLeft :size="21" />
             </button>
             <div class="geek-title">
-              <h2>极客配置</h2>
+              <h2>模型与 API 配置</h2>
               <span><ShieldCheck :size="12" aria-hidden="true" />管理员</span>
             </div>
             <button
@@ -1192,6 +1241,37 @@ onUnmounted(() => {
 
 .appearance-entry:hover {
   background: transparent;
+}
+
+.runtime-hint {
+  margin: 3px 0 0;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.runtime-options {
+  display: flex;
+  gap: 4px;
+}
+
+.runtime-options button {
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.runtime-options button[aria-pressed="true"] {
+  background: #4667c7;
+  color: white;
+}
+
+.runtime-options button:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .appearance-switch {

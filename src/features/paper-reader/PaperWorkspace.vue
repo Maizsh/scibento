@@ -3,12 +3,12 @@ import {
   computed,
   nextTick,
   onBeforeUnmount,
-  onMounted,
+
   ref,
   shallowRef,
 } from "vue";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
 import { open } from "@tauri-apps/plugin-dialog";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";
 import {
@@ -46,7 +46,7 @@ type CodexPermissionMode =
 
 const props = withDefaults(
   defineProps<{
-    permissionMode?: CodexPermissionMode;
+    active?:boolean;compact?:boolean;permissionMode?: CodexPermissionMode;
   }>(),
   {
     permissionMode: "default",
@@ -75,7 +75,7 @@ const translationLoading = ref(false);
 const translationError = ref("");
 const copiedTranslation = ref(false);
 let messageId = 1;
-let unlistenOpenPdf: UnlistenFn | null = null;
+const emit=defineEmits<{"open-path":[path:string]}>()
 
 function createPaperWindows(): WorkspaceWindowDefinition[] {
   const legacySplit = Number(window.localStorage.getItem("scibento.paperSplit"));
@@ -98,7 +98,7 @@ function createPaperWindows(): WorkspaceWindowDefinition[] {
       minWidth: 420,
       defaultWeight: 100 - chatWeight,
     },
-  ];
+  ].reverse();
 }
 
 const paperWindows = createPaperWindows();
@@ -156,7 +156,7 @@ async function choosePdf() {
     });
     const path = Array.isArray(selected) ? selected[0] : selected;
     if (path) {
-      await openPdfPath(path);
+      emit("open-path",path);
     }
   } catch (error) {
     readerError.value = errorMessage(error);
@@ -406,30 +406,10 @@ async function jumpToPage(page: number) {
   readerPane.value?.jumpToPage(page);
 }
 
-function handleExternalOpen(event: Event) {
-  const detail = (event as CustomEvent<string | { path?: string }>).detail;
-  const path = typeof detail === "string" ? detail : detail?.path;
-  if (path) {
-    void openPdfPath(path);
-  }
-}
-
-onMounted(() => {
-  window.addEventListener("paper:open-path", handleExternalOpen);
-  if ("__TAURI_INTERNALS__" in window) {
-    void listen("menu:open_pdf", () => {
-      void choosePdf();
-    }).then((unlisten) => {
-      unlistenOpenPdf = unlisten;
-    });
-  }
-});
-
 onBeforeUnmount(() => {
-  window.removeEventListener("paper:open-path", handleExternalOpen);
-  unlistenOpenPdf?.();
   void loadingTask?.destroy();
 });
+defineExpose({ chatRunning,openPdfPath, paper, selection });
 </script>
 
 <template>
@@ -437,7 +417,7 @@ onBeforeUnmount(() => {
     <WindowWorkspace
       ref="windowWorkspace"
       :windows="paperWindows"
-      storage-key="scibento.paperWindowLayout"
+      :hidden-ids="compact?['chat']:[]" storage-key="scibento.paperWindowLayout2"
       default-active="reader"
       :compact-breakpoint="920"
     >
@@ -483,7 +463,7 @@ onBeforeUnmount(() => {
 
     <Teleport to="body">
       <div
-        v-if="selection"
+        v-if="selection&&active"
         class="selection-popover"
         :style="popoverStyle"
         role="dialog"

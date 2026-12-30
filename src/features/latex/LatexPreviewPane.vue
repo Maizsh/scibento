@@ -24,14 +24,8 @@ import {
 } from "lucide-vue-next";
 import PdfViewer from "../paper-reader/PdfViewer.vue";
 import { loadPdfDocument } from "../paper-reader/pdfExtraction";
-import type {
-  PaperPage,
-  PaperSelection,
-} from "../paper-reader/types";
-import type {
-  LatexEditProposal,
-  LatexReverseSync,
-} from "./types";
+import type { PaperPage, PaperSelection } from "../paper-reader/types";
+import type { LatexEditProposal, LatexReverseSync } from "./types";
 
 type CodexPermissionMode =
   | "default"
@@ -159,6 +153,8 @@ function jumpToPage(pageNumber: number, smooth = true) {
   }
   const next = clamp(Math.round(pageNumber), 1, pageCount.value);
   currentPage.value = next;
+  if (props.projectId)
+    localStorage.setItem("latex.page." + props.projectId, String(next));
   viewer.value?.scrollToPage(next, smooth);
 }
 
@@ -217,6 +213,8 @@ function handlePageInput(event: Event) {
 
 function handlePageVisible(pageNumber: number) {
   currentPage.value = pageNumber;
+  if (props.projectId)
+    localStorage.setItem("latex.page." + props.projectId, String(pageNumber));
 }
 
 function clearSelectionState() {
@@ -319,12 +317,7 @@ function openEditPanel() {
 async function proposeEdit() {
   const currentSelection = selection.value;
   const range = selectionRange.value;
-  if (
-    !currentSelection ||
-    !range ||
-    !props.projectId ||
-    editLoading.value
-  ) {
+  if (!currentSelection || !range || !props.projectId || editLoading.value) {
     return;
   }
   if (props.beforeEdit && !(await props.beforeEdit(range.path))) {
@@ -334,20 +327,17 @@ async function proposeEdit() {
   editError.value = "";
   editProposal.value = null;
   try {
-    editProposal.value = await invoke<LatexEditProposal>(
-      "propose_latex_edit",
-      {
-        request: {
-          projectId: props.projectId,
-          path: range.path,
-          startLine: range.startLine,
-          endLine: range.endLine,
-          selectedText: currentSelection.text,
-          instruction: editInstruction.value,
-          permissionMode: props.permissionMode,
-        },
+    editProposal.value = await invoke<LatexEditProposal>("propose_latex_edit", {
+      request: {
+        projectId: props.projectId,
+        path: range.path,
+        startLine: range.startLine,
+        endLine: range.endLine,
+        selectedText: currentSelection.text,
+        instruction: editInstruction.value,
+        permissionMode: props.permissionMode,
       },
-    );
+    });
     editPanelOpen.value = false;
   } catch (value) {
     editError.value = errorMessage(value);
@@ -409,6 +399,7 @@ async function destroyCurrentPdf() {
 async function loadPdf() {
   const token = ++loadToken;
   await destroyCurrentPdf();
+  if (token !== loadToken) return;
   clearSelectionState();
   error.value = "";
   currentPage.value = 1;
@@ -446,9 +437,13 @@ async function loadPdf() {
       return;
     }
     pdfDocument.value = pdf;
+    const page =
+      Number(localStorage.getItem("latex.page." + props.projectId)) || 1;
     pages.value = loadedPages;
     await nextTick();
     updateFitScale();
+    await nextTick();
+    if (token === loadToken) jumpToPage(page, false);
   } catch (loadError) {
     if (token === loadToken) {
       error.value = errorMessage(loadError);
@@ -487,7 +482,7 @@ onBeforeUnmount(() => {
     window.clearTimeout(syncMarkerTimer);
   }
   resizeObserver?.disconnect();
-  void loadingTask?.destroy().catch(() => undefined);
+  void destroyCurrentPdf();
 });
 
 defineExpose({ jumpToPage, jumpToSyncLocation });
@@ -498,12 +493,6 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
     <header class="preview-toolbar">
       <div class="preview-document">
         <slot name="drag-handle" />
-        <FileText :size="17" aria-hidden="true" />
-        <div>
-          <strong>编译预览</strong>
-          <span v-if="pageCount">{{ pageCount }} 页 PDF</span>
-          <span v-else>等待编译结果</span>
-        </div>
       </div>
 
       <div v-if="pdfDocument" class="preview-controls">
@@ -537,7 +526,12 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
           <ChevronRight :size="17" />
         </button>
         <span class="preview-divider"></span>
-        <button type="button" aria-label="缩小" title="缩小" @click="changeZoom(-0.1)">
+        <button
+          type="button"
+          aria-label="缩小"
+          title="缩小"
+          @click="changeZoom(-0.1)"
+        >
           <ZoomOut :size="17" />
         </button>
         <button
@@ -548,7 +542,12 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
         >
           {{ zoomPercent }}%
         </button>
-        <button type="button" aria-label="放大" title="放大" @click="changeZoom(0.1)">
+        <button
+          type="button"
+          aria-label="放大"
+          title="放大"
+          @click="changeZoom(0.1)"
+        >
           <ZoomIn :size="17" />
         </button>
       </div>
@@ -585,7 +584,6 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
           <FileText :size="29" aria-hidden="true" />
         </div>
         <strong>编译后在这里预览 PDF</strong>
-        <span>按 Ctrl + Enter 开始编译</span>
       </div>
 
       <PdfViewer
@@ -635,7 +633,9 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
       </div>
       <div v-else-if="selectionLocation" class="selection-location">
         <span :title="selectionLocation.path">
-          {{ selectionLocation.path }}:{{ selectionRange?.startLine ?? selectionLocation.line }}
+          {{ selectionLocation.path }}:{{
+            selectionRange?.startLine ?? selectionLocation.line
+          }}
           <template
             v-if="
               selectionRange &&
@@ -740,7 +740,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #171717;
+  background: var(--surface-strong);
   container-type: inline-size;
 }
 
@@ -753,8 +753,8 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   gap: 10px;
   min-width: 0;
   padding: 0 9px 0 8px;
-  border-bottom: 1px solid #303030;
-  background: #222;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--surface);
 }
 
 .preview-pane-close {
@@ -767,13 +767,13 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #858585;
+  color: var(--text-subtle);
   cursor: pointer;
 }
 
 .preview-pane-close:hover {
-  background: #353535;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .preview-document {
@@ -781,7 +781,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   align-items: center;
   gap: 8px;
   min-width: 0;
-  color: #a8b9f6;
+  color: var(--focus);
 }
 
 .preview-document > div {
@@ -791,7 +791,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 }
 
 .preview-document strong {
-  color: #e6e6e6;
+  color: var(--text);
   font-size: 12px;
   font-weight: 630;
 }
@@ -799,7 +799,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 .preview-document span {
   margin-top: 1px;
   overflow: hidden;
-  color: #858585;
+  color: var(--text-subtle);
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -831,13 +831,13 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #a8a8a8;
+  color: var(--text-muted);
   cursor: pointer;
 }
 
 .preview-controls > button:hover:not(:disabled) {
-  background: #373737;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .preview-controls > button:disabled {
@@ -848,7 +848,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   display: flex;
   align-items: center;
   gap: 4px;
-  color: #8f8f8f;
+  color: var(--text-subtle);
   font-size: 11px;
 }
 
@@ -856,11 +856,11 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   width: 36px;
   height: 28px;
   padding: 0;
-  border: 1px solid #3f3f3f;
+  border: 1px solid var(--app-border-strong);
   border-radius: 5px;
   outline: 0;
-  background: #2c2c2c;
-  color: #eee;
+  background: var(--surface-hover);
+  color: var(--text);
   font-size: 11px;
   text-align: center;
   appearance: textfield;
@@ -882,7 +882,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   width: 1px;
   height: 18px;
   margin: 0 3px;
-  background: #3d3d3d;
+  background: var(--surface-hover);
 }
 
 .preview-building {
@@ -891,10 +891,10 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   gap: 5px;
   flex: none;
   padding: 3px 7px;
-  border: 1px solid #405377;
+  border: 1px solid var(--focus);
   border-radius: 7px;
-  background: #263148;
-  color: #b8c8fb;
+  background: var(--tint);
+  color: var(--focus);
   font-size: 10px;
 }
 
@@ -908,6 +908,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 }
 
 .preview-stage > :deep(.pdf-scroll) {
+  background: var(--surface-strong);
   grid-area: 1 / 1;
 }
 
@@ -916,7 +917,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   z-index: 20;
   width: 18px;
   height: 18px;
-  border: 1.5px solid #a9bbff;
+  border: 1.5px solid var(--focus);
   border-radius: 50%;
   background: rgb(68 107 228 / 26%);
   box-shadow:
@@ -936,10 +937,10 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   max-height: min(78vh, 560px);
   padding: 11px;
   overflow: auto;
-  border: 1px solid #454956;
+  border: 1px solid var(--app-border-strong);
   border-radius: 10px;
-  background: #24252b;
-  color: #d8d8d8;
+  background: var(--surface-strong);
+  color: var(--text);
   box-shadow: 0 18px 48px rgb(0 0 0 / 48%);
   transform: translateX(-50%);
 }
@@ -955,7 +956,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 
 .selection-popover-header {
   justify-content: space-between;
-  color: #9eb2f1;
+  color: var(--focus);
   font-size: 11px;
   font-weight: 650;
   text-transform: uppercase;
@@ -970,13 +971,13 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: #888;
+  color: var(--text-subtle);
   cursor: pointer;
 }
 
 .selection-popover-header button:hover {
-  background: #353840;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .preview-selection-popover blockquote {
@@ -984,9 +985,9 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   margin: 0;
   padding: 7px 8px;
   overflow: auto;
-  border-left: 2px solid #6279bf;
-  background: #1c1d22;
-  color: #b9c0d4;
+  border-left: 2px solid var(--focus);
+  background: var(--surface);
+  color: var(--focus);
   font-size: 11px;
   line-height: 1.5;
 }
@@ -997,7 +998,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   align-items: center;
   gap: 6px;
   margin: 0;
-  color: #858b9d;
+  color: var(--text-subtle);
   font-size: 10px;
 }
 
@@ -1009,7 +1010,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 .selection-location span {
   flex: 1;
   overflow: hidden;
-  color: #aab9eb;
+  color: var(--focus);
   font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1023,10 +1024,10 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   gap: 5px;
   min-height: 29px;
   padding: 0 9px;
-  border: 1px solid #3d404a;
+  border: 1px solid var(--app-border-strong);
   border-radius: 6px;
-  background: #2c2e35;
-  color: #c9c9c9;
+  background: var(--surface-hover);
+  color: var(--text-muted);
   cursor: pointer;
   font-size: 11px;
   white-space: nowrap;
@@ -1034,8 +1035,8 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 
 .selection-location button:hover,
 .selection-popover-actions button:hover:not(:disabled) {
-  background: #383b44;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .selection-popover-actions {
@@ -1043,9 +1044,9 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 }
 
 .selection-popover-actions button.primary {
-  border-color: #526eb8;
-  background: #36508d;
-  color: #f5f7ff;
+  border-color: var(--focus);
+  background: var(--brand);
+  color: #fff;
 }
 
 .selection-popover-actions button:disabled {
@@ -1056,7 +1057,7 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 .selection-instruction {
   display: grid;
   gap: 5px;
-  color: #929292;
+  color: var(--text-subtle);
   font-size: 10px;
 }
 
@@ -1065,11 +1066,11 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   width: 100%;
   min-width: 0;
   resize: vertical;
-  border: 1px solid #3a3d47;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
   outline: 0;
-  background: #181a1f;
-  color: #e1e1e1;
+  background: var(--bg);
+  color: var(--text);
   font-size: 11px;
   line-height: 1.55;
 }
@@ -1086,12 +1087,12 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 
 .selection-instruction textarea:focus,
 .selection-proposal-content:focus {
-  border-color: #5d76bd;
+  border-color: var(--focus);
   box-shadow: 0 0 0 2px rgb(86 111 180 / 16%);
 }
 
 .selection-proposal-heading {
-  color: #b7c5f1;
+  color: var(--focus);
   font-size: 11px;
   font-weight: 600;
 }
@@ -1099,10 +1100,10 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
 .selection-edit-error {
   margin: 0;
   padding: 6px 8px;
-  border: 1px solid #593c3c;
+  border: 1px solid var(--app-border-strong);
   border-radius: 6px;
-  background: #2c2020;
-  color: #efaaa3;
+  background: var(--latex-error-bg);
+  color: var(--latex-error);
   font-size: 10px;
   line-height: 1.45;
 }
@@ -1115,27 +1116,27 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   gap: 9px;
   min-width: 0;
   padding: 24px;
-  color: #8f8f8f;
+  color: var(--text-subtle);
   text-align: center;
 }
 
 .preview-state strong {
-  color: #cfcfcf;
+  color: var(--text-muted);
   font-size: 14px;
   font-weight: 600;
 }
 
 .preview-state span {
-  color: #7e7e7e;
+  color: var(--text-subtle);
   font-size: 11px;
 }
 
 .preview-state.error {
-  color: #e9a19a;
+  color: var(--latex-error);
 }
 
 .preview-state.error strong {
-  color: #ffc2bc;
+  color: var(--latex-error);
 }
 
 .preview-empty-icon {
@@ -1144,10 +1145,10 @@ defineExpose({ jumpToPage, jumpToSyncLocation });
   height: 60px;
   margin-bottom: 4px;
   place-items: center;
-  border: 1px solid #3c414e;
+  border: 1px solid var(--app-border-strong);
   border-radius: 16px;
-  background: #252932;
-  color: #a9b9f4;
+  background: var(--surface-strong);
+  color: var(--focus);
 }
 
 .spin {

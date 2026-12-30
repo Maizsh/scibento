@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    codex_bridge::{CodexBridge, CodexPermissionMode, RunTurnRequest, TurnOutcome},
+    agent::{AgentRouter, PermissionMode, RunTurnRequest, TurnOutcome},
     paper_store::PaperStore,
 };
 
@@ -17,7 +17,7 @@ pub struct TranslateSelectionRequest {
     #[serde(default)]
     pub target_language: Option<String>,
     #[serde(default)]
-    pub permission_mode: CodexPermissionMode,
+    pub permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,7 +54,7 @@ impl fmt::Display for TranslationError {
 impl std::error::Error for TranslationError {}
 
 pub async fn translate_selection(
-    bridge: &CodexBridge,
+    bridge: &AgentRouter,
     store: &PaperStore,
     request: TranslateSelectionRequest,
 ) -> Result<TranslationResult, TranslationError> {
@@ -104,6 +104,7 @@ pub async fn translate_selection(
     let prompt = build_translation_prompt(&original, context, &target_language);
     let outcome = bridge
         .run_turn(RunTurnRequest {
+            control: None,
             thread_id: None,
             workspace_id: Some("translation".to_owned()),
             project_path: None,
@@ -112,6 +113,7 @@ pub async fn translate_selection(
             output_schema: None,
             paper_context: None,
             context_file: None,
+            developer_instructions: None,
             permission_mode: request.permission_mode,
         })
         .await
@@ -278,7 +280,7 @@ mod tests {
 
     #[test]
     fn assistant_text_is_extracted_from_completed_turn_items() {
-        let outcome = crate::codex_bridge::TurnOutcome {
+        let outcome = crate::agent::TurnOutcome {
             thread_id: "thread-1".into(),
             turn_id: "turn-1".into(),
             status: "completed".into(),

@@ -6,7 +6,10 @@ use std::{
 
 use tauri::State;
 
-use crate::codex_bridge::{BridgeError, CodexBridge, CodexRuntimeConfig};
+use crate::agent::{
+    BridgeError,
+    codex::{CodexBridge, CodexRuntimeConfig},
+};
 
 const MAX_CONFIG_PACKAGE_BYTES: u64 = 2 * 1024 * 1024;
 

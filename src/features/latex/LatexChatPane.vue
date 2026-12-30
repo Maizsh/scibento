@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import {
   ArrowUp,
   LoaderCircle,
+  MessageSquarePlus,
   MessageSquareText,
   X,
 } from "lucide-vue-next";
@@ -19,11 +20,13 @@ const props = defineProps<{
   projectName: string;
   messages: LatexChatMessage[];
   running: boolean;
+  statusText?: string;
 }>();
 
 const input = defineModel<string>("input", { default: "" });
 const emit = defineEmits<{
   send: [];
+  reset: [];
   close: [];
 }>();
 
@@ -81,9 +84,19 @@ defineExpose({ focusInput });
         <MessageSquareText :size="18" aria-hidden="true" />
         <div>
           <strong :title="projectName">{{ projectName || "论文项目" }}</strong>
-          <span>Codex</span>
+          <span>Agent</span>
         </div>
       </div>
+      <button
+        type="button"
+        class="writing-chat-action"
+        :disabled="running || !messages.length"
+        aria-label="新建对话"
+        title="新建对话"
+        @click="emit('reset')"
+      >
+        <MessageSquarePlus :size="15" aria-hidden="true" />
+      </button>
       <button
         type="button"
         class="writing-chat-close"
@@ -109,7 +122,7 @@ defineExpose({ focusInput });
         class="writing-chat-message"
         :class="message.role"
       >
-        <span>{{ message.role === "user" ? "You" : "Codex" }}</span>
+        <span>{{ message.role === "user" ? "You" : "Agent" }}</span>
         <div
           v-if="message.role === 'assistant'"
           class="writing-chat-markdown"
@@ -120,7 +133,7 @@ defineExpose({ focusInput });
 
       <div v-if="running" class="writing-chat-running" role="status">
         <LoaderCircle :size="15" class="spin" aria-hidden="true" />
-        <span>Codex 正在运行…</span>
+        <span>{{ statusText || "Agent 正在运行…" }}</span>
       </div>
     </div>
 
@@ -137,7 +150,7 @@ defineExpose({ focusInput });
           @keydown.meta.enter.prevent="submit()"
         ></textarea>
         <div class="writing-chat-input-footer">
-          <span>Codex</span>
+          <span>Agent</span>
           <button
             type="button"
             :disabled="!canSend"
@@ -164,8 +177,8 @@ defineExpose({ focusInput });
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #191919;
-  color: #e4e4e4;
+  background: var(--surface);
+  color: var(--text);
 }
 
 .writing-chat-header {
@@ -175,8 +188,8 @@ defineExpose({ focusInput });
   gap: 8px;
   min-width: 0;
   padding: 0 8px;
-  border-bottom: 1px solid #303030;
-  background: #222;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--surface);
 }
 
 .writing-chat-heading {
@@ -185,7 +198,7 @@ defineExpose({ focusInput });
   gap: 8px;
   flex: 1;
   min-width: 0;
-  color: #aebff2;
+  color: var(--focus);
 }
 
 .writing-chat-heading > div {
@@ -201,16 +214,17 @@ defineExpose({ focusInput });
 }
 
 .writing-chat-heading strong {
-  color: #e4e4e4;
+  color: var(--text);
   font-size: 12px;
   font-weight: 600;
 }
 
 .writing-chat-heading span {
-  color: #7c7c7c;
+  color: var(--text-subtle);
   font-size: 9px;
 }
 
+.writing-chat-action,
 .writing-chat-close {
   display: grid;
   width: 28px;
@@ -221,13 +235,19 @@ defineExpose({ focusInput });
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #858585;
+  color: var(--text-subtle);
   cursor: pointer;
 }
 
+.writing-chat-action:hover:not(:disabled),
 .writing-chat-close:hover {
-  background: #353535;
-  color: #fff;
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.writing-chat-action:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .writing-chat-messages {
@@ -242,7 +262,7 @@ defineExpose({ focusInput });
   flex-direction: column;
   gap: 9px;
   padding-top: min(18vh, 140px);
-  color: #777;
+  color: var(--text-subtle);
   text-align: center;
 }
 
@@ -251,14 +271,14 @@ defineExpose({ focusInput });
   width: 52px;
   height: 52px;
   place-items: center;
-  border: 1px solid #39415a;
+  border: 1px solid var(--app-border-strong);
   border-radius: 13px;
-  background: #252c40;
-  color: #a9baf0;
+  background: var(--tint);
+  color: var(--focus);
 }
 
 .writing-chat-empty strong {
-  color: #c5c5c5;
+  color: var(--text-muted);
   font-size: 13px;
 }
 
@@ -269,7 +289,7 @@ defineExpose({ focusInput });
 .writing-chat-message > span {
   display: block;
   margin-bottom: 6px;
-  color: #81899e;
+  color: var(--focus);
   font-size: 10px;
   font-weight: 650;
 }
@@ -277,7 +297,7 @@ defineExpose({ focusInput });
 .writing-chat-message p,
 .writing-chat-markdown {
   margin: 0;
-  color: #dedede;
+  color: var(--text);
   font-size: 13px;
   line-height: 1.65;
   overflow-wrap: anywhere;
@@ -287,9 +307,9 @@ defineExpose({ focusInput });
   display: inline-block;
   max-width: 92%;
   padding: 9px 11px;
-  border: 1px solid #3b3e48;
+  border: 1px solid var(--app-border-strong);
   border-radius: 9px;
-  background: #262932;
+  background: var(--surface-strong);
   white-space: pre-wrap;
 }
 
@@ -300,9 +320,9 @@ defineExpose({ focusInput });
 .writing-chat-markdown :deep(pre) {
   padding: 9px;
   overflow: auto;
-  border: 1px solid #34363e;
+  border: 1px solid var(--app-border-strong);
   border-radius: 7px;
-  background: #141519;
+  background: var(--surface);
   font-size: 11px;
 }
 
@@ -314,7 +334,7 @@ defineExpose({ focusInput });
   display: flex;
   align-items: center;
   gap: 7px;
-  color: #8e9bbf;
+  color: var(--focus);
   font-size: 11px;
 }
 
@@ -324,19 +344,19 @@ defineExpose({ focusInput });
   bottom: 0;
   left: 0;
   padding: 14px 12px 12px;
-  background: linear-gradient(transparent, #191919 28%);
+  background: linear-gradient(transparent, var(--surface) 28%);
 }
 
 .writing-chat-input-box {
   overflow: hidden;
-  border: 1px solid #42454f;
+  border: 1px solid var(--app-border-strong);
   border-radius: 11px;
-  background: #24262c;
+  background: var(--surface-strong);
   box-shadow: 0 10px 26px rgb(0 0 0 / 24%);
 }
 
 .writing-chat-input-box:focus-within {
-  border-color: #5c72b5;
+  border-color: var(--focus);
 }
 
 .writing-chat-input-box textarea {
@@ -349,7 +369,7 @@ defineExpose({ focusInput });
   border: 0;
   outline: 0;
   background: transparent;
-  color: #e5e5e5;
+  color: var(--text);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -362,7 +382,7 @@ defineExpose({ focusInput });
 }
 
 .writing-chat-input-footer span {
-  color: #777;
+  color: var(--text-subtle);
   font-size: 9px;
 }
 
