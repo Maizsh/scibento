@@ -1,4 +1,6 @@
 pub mod manuscripts;
+pub mod review;
+pub mod safety;
 pub mod writing;
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -338,7 +340,7 @@ impl LatexManager {
         })?;
         let bytes = serde_json::to_vec_pretty(project)
             .map_err(|error| BridgeError::new("latex_meta_error", error.to_string()))?;
-        fs::write(directory.join("project.json"), bytes).map_err(|error| {
+        safety::atomic(&directory.join("project.json"), &bytes).map_err(|error| {
             BridgeError::new(
                 "latex_filesystem_error",
                 format!("无法写入项目元数据：{error}"),
@@ -1217,42 +1219,72 @@ fn export_project_to_path(
 ) -> Result<String, BridgeError> {
     let mut project = manager.load_meta(project_id)?;
     let project_dir = manager.project_dir_for_meta(&project)?;
+    let _guard = manager
+        .registration
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let main = validate_user_relative_path(&project.main_file)?;
+    if !safe_existing_path(&project_dir, &main)?.is_file()
+        || main.components().any(|c| {
+            c.as_os_str().to_string_lossy().starts_with('.')
+                || matches!(
+                    c.as_os_str().to_str(),
+                    Some("target" | "node_modules" | "__pycache__")
+                )
+        })
+    {
+        return Err(BridgeError::new(
+            "latex_export_error",
+            "请确认论文主文件可导出",
+        ));
+    }
     project.root_path = None;
     let packaged_meta = serde_json::to_vec_pretty(&project)
         .map_err(|error| BridgeError::new("latex_meta_error", error.to_string()))?;
+    validate_project_name(&project.name)?;
     let destination = validate_zip_destination(destination_path)?;
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             BridgeError::new("latex_export_error", format!("无法创建导出目录：{error}"))
         })?;
     }
-    let file = File::create(&destination).map_err(|error| {
-        BridgeError::new("latex_export_error", format!("无法创建导出文件：{error}"))
-    })?;
-    let mut writer = ZipWriter::new(file);
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .unix_permissions(0o644);
-    let mut exported = 0usize;
-    let mut total_bytes = 0u64;
-    export_directory(
-        &mut writer,
-        options,
-        &project_dir,
-        Path::new(""),
-        &mut exported,
-        &mut total_bytes,
-    )?;
-    writer
-        .start_file("project.json", options)
-        .map_err(|error| BridgeError::new("latex_export_error", error.to_string()))?;
-    writer
-        .write_all(&packaged_meta)
-        .map_err(|error| BridgeError::new("latex_export_error", error.to_string()))?;
-    writer.finish().map_err(|error| {
-        BridgeError::new("latex_export_error", format!("无法完成项目导出：{error}"))
-    })?;
-    path_to_string(&destination)
+    let parent = destination
+        .parent()
+        .unwrap()
+        .canonicalize()
+        .map_err(|e| BridgeError::new("latex_export_error", e.to_string()))?;
+    if parent.starts_with(&project_dir) {
+        return Err(BridgeError::new(
+            "latex_export_error",
+            "请把压缩包保存到工程目录之外",
+        ));
+    }
+    safety::replace(&destination, |file| {
+        let mut writer = ZipWriter::new(file);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .unix_permissions(0o644);
+        let mut exported = 0usize;
+        let mut total_bytes = 0u64;
+        export_directory(
+            &mut writer,
+            options,
+            &project_dir,
+            Path::new(""),
+            &mut exported,
+            &mut total_bytes,
+        )?;
+        writer
+            .start_file("project.json", options)
+            .map_err(|error| BridgeError::new("latex_export_error", error.to_string()))?;
+        writer
+            .write_all(&packaged_meta)
+            .map_err(|error| BridgeError::new("latex_export_error", error.to_string()))?;
+        writer.finish().map_err(|error| {
+            BridgeError::new("latex_export_error", format!("无法完成项目导出：{error}"))
+        })?;
+        path_to_string(&destination)
+    })
 }
 
 #[tauri::command]
@@ -1964,6 +1996,12 @@ async fn compile_project_impl(
             "论文主文件已变更，请重新打开论文",
         ));
     }
+    let stamp = preview_root.join(".build/preview.source");
+    if stamp.exists() {
+        fs::remove_file(&stamp)
+            .map_err(|e| BridgeError::new("latex_preview_error", e.to_string()))?;
+    }
+    let before = safety::fingerprint(&project_dir, &wire_path(&main_relative))?;
     let job_dir = preview_root.join(".build").join("jobs").join(&build_id);
     fs::create_dir_all(&job_dir).map_err(|error| {
         BridgeError::new(
@@ -2133,13 +2171,16 @@ async fn compile_project_impl(
     }
     fs::create_dir_all(preview_pdf.parent().unwrap_or(project_dir.as_path()))
         .map_err(|error| BridgeError::new("latex_filesystem_error", error.to_string()))?;
-    fs::copy(&compiled_pdf, &preview_pdf).map_err(|error| {
+    safety::copy(&compiled_pdf, &preview_pdf).map_err(|error| {
         let _ = fs::remove_dir_all(&job_dir);
         BridgeError::new(
             "latex_output_copy_failed",
             format!("无法保存编译结果：{error}"),
         )
     })?;
+    if before == safety::fingerprint(&project_dir, &wire_path(&main_relative))? {
+        safety::atomic(&stamp, before.as_bytes())?;
+    }
     let compiled_synctex = job_dir.join(format!("{main_stem}.synctex.gz"));
     let preview_synctex = preview_root.join(".build").join(PREVIEW_SYNCTEX_NAME);
     if compiled_synctex.is_file() {
@@ -2763,14 +2804,14 @@ fn apply_compile_fix_edits(
     for edit in edits {
         grouped.entry(edit.path.clone()).or_default().push(edit);
     }
-    let mut prepared = Vec::<(PathBuf, String)>::new();
+    let mut prepared = Vec::<(String, Vec<u8>, String)>::new();
     for (path, mut file_edits) in grouped {
         let relative = validate_user_relative_path(&path)?;
         ensure_text_extension(&relative)?;
         let absolute = safe_existing_path(&project_dir, &relative)?;
-        let source = fs::read_to_string(&absolute)
-            .map_err(|error| BridgeError::new("latex_edit_read_failed", error.to_string()))?
-            .replace("\r\n", "\n");
+        let raw = fs::read_to_string(&absolute)
+            .map_err(|error| BridgeError::new("latex_edit_read_failed", error.to_string()))?;
+        let source = raw.replace("\r\n", "\n");
         let original_lines: Vec<&str> = source.split('\n').collect();
         file_edits.sort_by_key(|edit| std::cmp::Reverse(edit.start_line));
         let mut next_start = u32::MAX;
@@ -2808,11 +2849,9 @@ fn apply_compile_fix_edits(
                 replacement,
             );
         }
-        prepared.push((absolute, lines.join("\n")));
+        prepared.push((wire_path(&relative), raw.into_bytes(), lines.join("\n")));
     }
-    for (path, content) in prepared {
-        write_file(&path, content.as_bytes())?;
-    }
+    review::apply_fix(manager, project_id, prepared)?;
     touch_project(manager, project_id)?;
     Ok(())
 }
@@ -2964,7 +3003,27 @@ fn is_importable_extension(relative: &Path) -> bool {
         || ASSET_EXTENSIONS.contains(&extension.as_str())
         || matches!(
             extension.as_str(),
-            "csv"
+            "yaml"
+                | "yml"
+                | "toml"
+                | "xml"
+                | "lua"
+                | "bbx"
+                | "cbx"
+                | "lbx"
+                | "def"
+                | "cfg"
+                | "clo"
+                | "ist"
+                | "tikz"
+                | "pgf"
+                | "bbl"
+                | "webp"
+                | "bmp"
+                | "gif"
+                | "ris"
+                | "bibtex"
+                | "csv"
                 | "tsv"
                 | "json"
                 | "xlsx"
@@ -3005,8 +3064,8 @@ fn export_directory<W: Write + io::Seek>(
         .map_err(|error| {
             BridgeError::new("latex_export_error", format!("无法读取项目目录：{error}"))
         })?
-        .flatten()
-        .collect();
+        .collect::<io::Result<_>>()
+        .map_err(|e| BridgeError::new("latex_export_error", e.to_string()))?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -3019,10 +3078,15 @@ fn export_directory<W: Write + io::Seek>(
             continue;
         }
         let entry_relative = relative.join(&name);
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(_) => continue,
-        };
+        let file_type = entry
+            .file_type()
+            .map_err(|e| BridgeError::new("latex_export_error", e.to_string()))?;
+        if file_type.is_symlink() || entry.file_name().to_str().is_none() || name.contains('\\') {
+            return Err(BridgeError::new(
+                "latex_export_error",
+                format!("无法安全打包 {name}"),
+            ));
+        }
         if file_type.is_dir() {
             export_directory(
                 writer,
@@ -3048,13 +3112,22 @@ fn export_directory<W: Write + io::Seek>(
             ));
         }
         *exported += 1;
-        if *exported > MAX_ARCHIVE_ENTRIES {
+        if *exported >= MAX_ARCHIVE_ENTRIES {
             return Err(BridgeError::new(
                 "latex_export_too_large",
                 "项目文件数量过多",
             ));
         }
         let archive_name = wire_path(&entry_relative);
+        if !is_importable_extension(&entry_relative)
+            || validate_user_relative_path(&archive_name)? != entry_relative
+            || archive_name.len() > 65535
+        {
+            return Err(BridgeError::new(
+                "latex_export_error",
+                format!("无法回导附件 {archive_name}，未覆盖原压缩包"),
+            ));
+        }
         writer.start_file(archive_name, options).map_err(|error| {
             BridgeError::new("latex_export_error", format!("无法写入压缩包：{error}"))
         })?;
@@ -4282,12 +4355,7 @@ fn initial_content_for(relative: &Path) -> &'static str {
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), BridgeError> {
-    fs::write(path, bytes).map_err(|error| {
-        BridgeError::new(
-            "latex_filesystem_error",
-            format!("无法写入 {}：{error}", path.display()),
-        )
-    })
+    safety::atomic(path, bytes)
 }
 
 fn wire_path(path: &Path) -> String {

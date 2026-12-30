@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import WritingRail from "./WritingRail.vue";
+import PaperChanges from "./PaperChanges.vue";
 import ChapterHistory from "./ChapterHistory.vue";
 import type { Heading } from "./outline";
 import { insertion } from "@/composables/useWriting";
@@ -18,6 +19,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
+  Download,
   FileCode2,
   ScanText,
   PanelRight,
@@ -187,6 +189,7 @@ async function reloadFromDisk() {
       path,
     });
     if (path !== activeFilePath.value || before !== editorContent.value) return;
+    clearDraft(project.value.id, path, before);
     editorContent.value = savedContent.value = content;
     saveError.value = "";
     setStatus("已重新载入", "success");
@@ -341,6 +344,157 @@ function updateProjectSummary(payload: LatexProject) {
   });
 }
 
+const pdfCurrent = ref(false),
+  pdfBusy = ref(false),
+  reviewOpen = ref(false),
+  pendingReviews = ref(0);
+const previewStatus = computed(() =>
+  building.value
+    ? "编译中"
+    : pdfCurrent.value
+      ? "导出 PDF"
+      : statusKind.value === "error"
+        ? "上次结果"
+        : "待更新",
+);
+let freshness = 0;
+async function checkPreview() {
+  const ticket = ++freshness,
+    id = project.value?.id;
+  pdfCurrent.value = false;
+  if (!id || !previewPath.value || dirty.value || building.value) return;
+  try {
+    const ok = await invoke<boolean>("paper_pdf", {
+      projectId: id,
+      destination: null,
+    });
+    if (ticket === freshness && !dirty.value) pdfCurrent.value = ok;
+  } catch (e) {
+    setStatus(errorMessage(e), "error");
+  }
+}
+watch(
+  [previewRevision, building, dirty, () => project.value?.files],
+  () => void checkPreview(),
+);
+async function exportPdf() {
+  const p = project.value;
+  if (!p || pdfBusy.value || !pdfCurrent.value) return;
+  pdfBusy.value = true;
+  try {
+    const destination = await save({
+      defaultPath: p.name.replace(/[\\/:*?"<>|]/g, "-") + ".pdf",
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    });
+    if (!destination) return;
+    if (
+      dirty.value ||
+      !pdfCurrent.value ||
+      project.value?.id !== p.id ||
+      !(await invoke<boolean>("paper_pdf", { projectId: p.id, destination }))
+    ) {
+      pdfCurrent.value = false;
+      report("内容已更新，请重新编译后导出");
+      return;
+    }
+    setStatus("PDF 已导出", "success");
+  } catch (e) {
+    report(errorMessage(e));
+  } finally {
+    pdfBusy.value = false;
+  }
+}
+async function refreshReviews() {
+  const id = project.value?.id;
+  if (!id) return;
+  try {
+    const rows = await invoke<{ state: string }[]>("paper_reviews", {
+      projectId: id,
+    });
+    if (id === project.value?.id)
+      pendingReviews.value = rows.filter((r) =>
+        ["pending", "applying", "undoing"].includes(r.state),
+      ).length;
+  } catch (e) {
+    report(errorMessage(e));
+  }
+}
+watch(() => project.value?.id, refreshReviews);
+async function reviewSaved(refresh: boolean) {
+  reviewOpen.value = false;
+  await refreshReviews();
+  if (refresh && project.value) {
+    window.dispatchEvent(
+      new CustomEvent("paper:changed", { detail: project.value.rootPath }),
+    );
+  }
+}
+async function syncWorkspace(e: Event) {
+  const p = project.value;
+  if (!p || p.rootPath !== (e as CustomEvent).detail) return;
+  pdfCurrent.value = false;
+  if (dirty.value || saving.value || building.value) {
+    saveError.value = "工程已更新，当前修改已保留。请核对后重新载入。";
+    return;
+  }
+  await openProject(p.id, activeFilePath.value);
+}
+function onReview(e: Event) {
+  if ((e as CustomEvent).detail === project.value?.id) void refreshReviews();
+}
+onMounted(() => window.addEventListener("paper:review", onReview));
+onBeforeUnmount(() => window.removeEventListener("paper:review", onReview));
+function focusPreview() {
+  if (props.active) void checkPreview();
+}
+onMounted(() => {
+  window.addEventListener("paper:changed", syncWorkspace);
+  window.addEventListener("focus", focusPreview);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("paper:changed", syncWorkspace);
+  window.removeEventListener("focus", focusPreview);
+});
+
+const draftKey = (id: string, path: string) =>
+  "paper.recovery." + id + "/" + path;
+const recovery = ref<string>();
+function clearDraft(id: string, path: string, content: string) {
+  const key = draftKey(id, path);
+  if (localStorage.getItem(key) === content) localStorage.removeItem(key);
+}
+async function recoverDraft(use: boolean) {
+  if (!project.value || recovery.value === undefined) return;
+  const text = recovery.value;
+  if (use) {
+    const path = activeFilePath.value;
+    try {
+      await invoke("save_chapter_version", {
+        projectId: project.value.id,
+        path,
+        expected: savedContent.value,
+        name: "恢复草稿前",
+      });
+    } catch (e) {
+      return report(errorMessage(e));
+    }
+    if (path !== activeFilePath.value || text !== recovery.value) return;
+    editorContent.value = text;
+  } else clearDraft(project.value.id, activeFilePath.value, text);
+  recovery.value = undefined;
+}
+function editSource(text: string) {
+  if (!project.value || editorLoading.value || recovery.value !== undefined)
+    return;
+  const key = draftKey(project.value.id, activeFilePath.value);
+  try {
+    if (text === savedContent.value) localStorage.removeItem(key);
+    else localStorage.setItem(key, text);
+  } catch {
+    setStatus("草稿存储空间不足，正在保存到磁盘", "error");
+  }
+  editorContent.value = text;
+}
 function scheduleSave() {
   if (saveTimer) {
     window.clearTimeout(saveTimer);
@@ -352,6 +506,10 @@ function scheduleSave() {
 }
 
 async function saveCurrent(): Promise<boolean> {
+  while (savePromise) {
+    await savePromise;
+  }
+
   if (
     !project.value ||
     !activeFilePath.value ||
@@ -364,12 +522,7 @@ async function saveCurrent(): Promise<boolean> {
     window.clearTimeout(saveTimer);
     saveTimer = 0;
   }
-  if (savePromise) {
-    await savePromise;
-    if (editorContent.value === savedContent.value) {
-      return true;
-    }
-  }
+
   const projectId = project.value.id;
   const path = activeFilePath.value;
   const content = editorContent.value;
@@ -382,6 +535,7 @@ async function saveCurrent(): Promise<boolean> {
         content,
         expectedContent: savedContent.value,
       });
+      clearDraft(projectId, path, content);
       if (activeFilePath.value === path) {
         savedContent.value = content;
         if (editorContent.value !== savedContent.value) {
@@ -401,7 +555,10 @@ async function saveCurrent(): Promise<boolean> {
       savePromise = null;
     }
   })();
-  return savePromise;
+  const success = await savePromise;
+  if (success && dirty.value && activeFilePath.value === path)
+    return saveCurrent();
+  return success;
 }
 
 async function refreshCompletionContext() {
@@ -476,6 +633,10 @@ async function openFile(path: string) {
     });
     if (request !== fileRequest) return;
     activeFilePath.value = path;
+    saveError.value = "";
+    const draft = localStorage.getItem(draftKey(project.value.id, path));
+    recovery.value = draft !== null && draft !== content ? draft : undefined;
+    clearDraft(project.value.id, path, content);
     editorContent.value = content;
     savedContent.value = content;
     setStatus("已打开", "idle");
@@ -528,6 +689,10 @@ async function openProject(
       chatRunning.value = false;
       chatStatusText.value = "";
       lastCompileEntry.value = "";
+    }
+    if (dirty.value) {
+      saveError.value = "加载期间存在新修改，已保留当前内容";
+      return false;
     }
     project.value = payload;
     if (switchingProject) {
@@ -675,16 +840,6 @@ function importProjectArchive(sourcePath: string) {
     storeProjectSummary(summary);
     await openProject(summary.id);
   });
-}
-
-async function returnToProjects() {
-  if (building.value) {
-    return;
-  }
-  if (dirty.value && !(await saveCurrent())) {
-    return;
-  }
-  emitWorkspace("project-list");
 }
 
 function closePane(id: string) {
@@ -1250,10 +1405,18 @@ async function applyCompileFix() {
       projectId: project.value.id,
       edits: proposal.edits,
     });
+    if (dirty.value) {
+      saveError.value = "修复期间出现新修改，请核对后再载入。";
+      return;
+    }
     const activePath = activeFilePath.value || project.value.mainFile;
     const payload = await invoke<LatexProject>("open_latex_project", {
       projectId: project.value.id,
     });
+    if (dirty.value) {
+      saveError.value = "修复期间出现新修改，请核对后再载入。";
+      return;
+    }
     project.value = payload;
     previewPath.value = payload.pdfPath;
     updateProjectSummary(payload);
@@ -1824,7 +1987,11 @@ async function navigateHeading(row: Heading) {
   editorRef.value?.goToLine(row.line);
 }
 async function showHistory() {
-  if (!activeFilePath.value || !project.value || !(await saveCurrent())) return;
+  if (!project.value || !(await saveCurrent())) return;
+  if (!activeFilePath.value) {
+    reviewOpen.value = true;
+    return;
+  }
   versionsOpen.value = true;
 }
 async function restoreSource(value: string) {
@@ -2039,12 +2206,23 @@ defineExpose({
           @drop-files="handleTreeFileDrop"
         />
       </WritingRail>
+      <PaperChanges
+        v-if="reviewOpen && project"
+        :project-id="project.id"
+        :save="saveCurrent"
+        @updated="reviewSaved"
+        @close="reviewOpen = false"
+      />
       <ChapterHistory
         v-if="versionsOpen && project"
         :project-id="project.id"
         :path="activeFilePath"
         :text="editorContent"
         :restore="restoreSource"
+        @reviews="
+          versionsOpen = false;
+          reviewOpen = true;
+        "
         @close="versionsOpen = false"
       />
       <dialog
@@ -2100,6 +2278,13 @@ defineExpose({
           >
             <header class="latex-toolbar">
               <FileCode2 :size="16" style="color: var(--focus)" />
+              <button
+                class="review-link"
+                v-if="pendingReviews"
+                @click="reviewOpen = true"
+              >
+                审阅修改 · {{ pendingReviews }}
+              </button>
               <strong class="chapter" :title="selectedTreePath">{{
                 selectedTreePath.split("/").pop()
               }}</strong>
@@ -2175,9 +2360,6 @@ defineExpose({
                     (tools.open = false)
                   "
                 >
-                  <button @click="emitWorkspace('create')">新建论文</button>
-                  <button @click="emitWorkspace('browse')">打开论文</button>
-                  <button @click="showHistory">保存章节版本</button>
                   <label v-if="project"
                     >主文件<select
                       aria-label="主文件"
@@ -2198,12 +2380,6 @@ defineExpose({
                   >
                     插入图片
                   </button>
-                  <button
-                    :disabled="building || !previewPath"
-                    @click="forwardSync()"
-                  >
-                    同步到 PDF　{{ shortcutModifier }}⇧L
-                  </button>
                   <button @click="toggleDiagnostics()">编译诊断与日志</button>
                   <button :aria-pressed="offline" @click="toggleOffline()">
                     {{ offline ? "✓ " : "" }}仅使用离线宏包
@@ -2218,7 +2394,6 @@ defineExpose({
                   >
                     重新载入文件
                   </button>
-                  <button @click="returnToProjects">论文列表</button>
                 </div>
               </details>
             </header>
@@ -2233,6 +2408,11 @@ defineExpose({
               <span>释放以插入图片</span>
             </div>
 
+            <div class="save-error" v-if="recovery !== undefined">
+              发现未保存的草稿<button @click="recoverDraft(true)">
+                恢复到编辑器</button
+              ><button @click="recoverDraft(false)">保留磁盘内容</button>
+            </div>
             <div v-if="saveError" role="alert" class="save-error">
               {{ saveError }} <button @click="reloadFromDisk">重新载入</button>
             </div>
@@ -2259,7 +2439,10 @@ defineExpose({
                   v-else-if="activeFilePath"
                   v-show="!activeAssetPath"
                   ref="editorRef"
-                  v-model="editorContent"
+                  :model-value="editorContent"
+                  @update:model-value="editSource"
+                  :key="String(recovery !== undefined)"
+                  :readonly="recovery !== undefined"
                   :file-path="activeFilePath"
                   :project-key="project?.id"
                   :completion-context="completionContext"
@@ -2519,6 +2702,15 @@ defineExpose({
                 />
                 <span>{{ building ? "停止" : "编译" }}</span>
               </Button>
+              <button
+                v-if="previewPath"
+                class="pdf-save"
+                :disabled="!pdfCurrent || building || pdfBusy"
+                :title="pdfCurrent ? '导出 PDF' : '上次编译结果，请重新编译'"
+                @click="exportPdf"
+              >
+                <Download v-if="pdfCurrent" :size="15" />{{ previewStatus }}
+              </button>
             </template>
           </LatexPreviewPane>
         </template>
@@ -3182,6 +3374,25 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+.review-link,
+.pdf-save {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  white-space: nowrap;
+  background: var(--tint);
+  border: 0;
+  color: var(--focus);
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.pdf-save:disabled {
+  background: none;
+  color: var(--text-muted);
+  cursor: default;
 }
 .save-error {
   padding: 9px 12px;

@@ -130,7 +130,11 @@ onMounted(refreshPapers);
               <strong>{{ p.title }}</strong
               ><small
                 >{{ templates[p.template] || "LaTeX" }}　·　{{
-                  p.available ? time(p.last) : "主文件不可用"
+                  p.available
+                    ? time(p.last)
+                    : p.relocatable
+                      ? "主文件不可用 · 重新定位"
+                      : "主文件不可用"
                 }}</small
               >
             </div>
@@ -162,6 +166,17 @@ onMounted(refreshPapers);
         >
           保存显示名称</button
         ><button
+          v-if="selected.relocatable"
+          type="button"
+          @click="
+            emit('open', selected);
+            selected = undefined;
+          "
+        >
+          重新定位主文件
+        </button>
+        <button
+          v-if="selected.available"
           type="button"
           @click="
             emit('export', selected);

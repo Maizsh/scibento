@@ -51,7 +51,7 @@ import WorkspaceTabs from "./layout/WorkspaceTabs.vue";
 import CommandPalette from "./layout/CommandPalette.vue";
 import HomeWorkspace from "./features/home/HomeWorkspace.vue";
 import ResourcePreview from "./features/library/ResourcePreview.vue";
-import { Plus, Archive, Star, History, X, PenLine } from "lucide-vue-next";
+import { ArrowLeft, Plus, Archive, Star, History, X, PenLine } from "lucide-vue-next";
 import TurnComposer from "./features/codex/TurnComposer.vue";
 import ArtifactCards from "./features/artifacts/ArtifactCards.vue";
 import ArtifactDetail from "./features/artifacts/ArtifactDetail.vue";
@@ -203,6 +203,15 @@ const scope = ref("");
 const sidebarState = stored<Record<string, boolean>>("agent.open", {});
 const lastChat = stored<Record<string, string>>("agent.last", {});
 const historyOpen = ref(false);
+const NativeCli = defineAsyncComponent(() => import("./features/codex/NativeCli.vue"));
+const cliPages = ref(new Map<string, boolean>());
+const cliKey = computed(() => pageKey(current.value));
+const cliOpen = computed({
+  get: () => !!cliPages.value.get(cliKey.value),
+  set: (value: boolean) => {
+    if (value || cliPages.value.has(cliKey.value)) cliPages.value.set(cliKey.value, value);
+  },
+});
 const panel = computed({
   get: () => !!sidebarState.value[pageKey(current.value)],
   set: (open: boolean) => {
@@ -581,6 +590,13 @@ const {
   openAsset,
   canCloseWindow,
 } = useDocumentTabs(scope);
+watch(() => tabs.value.map(pageKey), (keys) => {
+  for (const key of cliPages.value.keys()) {
+    if (!keys.includes(key) && key !== cliKey.value) cliPages.value.delete(key);
+  }
+});
+
+
 const prompts = ref<Record<string, string>>({});
 const prompt = computed({
   get: () => prompts.value[activeSessionId.value] || "",
@@ -644,6 +660,7 @@ function resize(e: PointerEvent, end = false) {
   );
 }
 function focusActiveComposer() {
+  cliOpen.value = false;
   nextTick(() => editor.value?.focus());
 }
 function activate(s: SessionItem) {
@@ -708,6 +725,12 @@ function startWritingPrompt(task: string) {
   prompt.value = [prompt.value, task + context].filter(Boolean).join("\n");
   focusActiveComposer();
 }
+function askReader(text: string) {
+  prompt.value = [prompt.value, text].filter(Boolean).join("\n");
+  historyOpen.value = false;
+  panel.value = true;
+  focusActiveComposer();
+}
 function togglePanel() {
   if (!panel.value && pageApprovals.value && !pending.value.length) {
     const owner = sessions.value.find(
@@ -718,7 +741,7 @@ function togglePanel() {
     if (owner) return selectSession(owner);
   }
   panel.value = !panel.value;
-  if (panel.value) focusActiveComposer();
+  if (panel.value && (!cliOpen.value || pageApprovals.value)) focusActiveComposer();
 }
 function bindPage(t: Tab) {
   const k = pageKey(t);
@@ -1182,9 +1205,45 @@ function renamePaper(p: Paper, name: string) {
     )
       t.title = t.alias = name;
 }
+async function relocatePaper(p: Paper) {
+  if (!p.external) return;
+  const main = await chooseFile({
+    multiple: false,
+    filters: [{ name: "LaTeX", extensions: ["tex"] }],
+  });
+  if (!main) return;
+  try {
+    for (const t of tabs.value.filter(
+      (t) => t.kind === "writing" && t.external === p.external,
+    )) {
+      await close(t);
+      if (tabs.value.some((x) => x.id === t.id))
+        return report("请先关闭原论文标签");
+    }
+    const next = await invoke<{ rootPath: string; mainFile: string }>(
+      "relocate_paper",
+      { projectId: p.external, main },
+    );
+    const path = next.rootPath + "/" + next.mainFile;
+    updatePaper(path, {
+      name: p.title,
+      star: p.star,
+      chapter: p.chapter,
+      last: Date.now(),
+    });
+    await Promise.all([discover(), refreshPapers()]);
+    const rebound = papers.value.find(
+      (x) => x.external === p.external && x.available,
+    );
+    if (rebound) await enterPaper(rebound);
+  } catch (e) {
+    report(errorMessage(e));
+  }
+}
 async function enterPaper(p: Paper) {
   if (!p.available) {
-    report("找不到主文件：" + p.path);
+    if (p.external && p.relocatable) await relocatePaper(p);
+    else report("找不到主文件：" + p.path);
     return;
   }
   const asset = destination.value;
@@ -1334,7 +1393,7 @@ function attachMany(list: Asset[]) {
   if (activeModeId.value === "home" && !panel.value) return;
   historyOpen.value = false;
   panel.value = true;
-  void nextTick(() => editor.value?.focus());
+  focusActiveComposer();
 }
 function attach(a: Asset) {
   const list = activeSession.value.references;
@@ -1416,7 +1475,7 @@ function useVersion(v: Version, edit = false) {
   picking.value = false;
   if (edit && !prompt.value) prompt.value = "请基于当前成果生成新版本，";
   panel.value = true;
-  void nextTick(() => editor.value?.focus());
+  focusActiveComposer();
 }
 function confirmMaterials(summary: string) {
   const sessionId = activeSessionId.value;
@@ -1444,12 +1503,15 @@ async function runTurn() {
   const displayText = rawPrompt.trim();
   const writing = latexView.value;
   const paper = writing?.project;
+  const readerDoc = paperView.value?.paper;
+  if (current.value.kind === "paper" && !readerDoc)
+    return report("正在载入文献，请稍后发送");
+  if (current.value.kind === "writing" && !paper)
+    return report("请等待论文载入后再发送");
   const projectPath =
-    session.project || session.isolated
+    paper || session.project || session.isolated
       ? null
-      : session.localPath ||
-        (!session.references.length ? paper?.rootPath : null) ||
-        null;
+      : session.localPath || null;
   if (paper && writing && !(await writing.saveCurrent())) return;
   if (!displayText || session.status === "running") {
     return;
@@ -1469,6 +1531,9 @@ async function runTurn() {
   const reused = session.reuse ? selected(session.reuse) : undefined;
   if (session.reuse && !reused) return report("引用的成果已不可用");
   const material = [
+    ...(readerDoc && !session.threadId
+      ? ["文献正文 · " + readerDoc.title]
+      : []),
     ...outside.map((a) => a.path),
     ...(reused
       ? [
@@ -1505,6 +1570,8 @@ async function runTurn() {
 
   const resources = {
     operationId,
+    paperId: paper?.id,
+    readerId: readerDoc?.id,
     approvalPolicy: approval,
     reuse: session.reuse,
     revise: session.revise,
@@ -1582,22 +1649,43 @@ async function runTurn() {
       });
     }
     const info = outcome.completed as {
+      paperReview?: { files: unknown[] };
       researchRun?: string;
       researchWarning?: string;
       artifactCount?: number;
     };
     const stopped = outcome.status === "interrupted";
-    const summary = stopped
-      ? "任务已停止，已执行的更改会保留"
-      : info.researchWarning
-        ? "成果保存失败"
-        : outcome.status !== "completed"
-          ? "本轮状态 · " + outcome.status
-          : info.artifactCount == null
-            ? "对话结束"
-            : info.artifactCount
-              ? "已保存 " + info.artifactCount + " 项科研成果"
-              : "对话结束 · 未检测到新增或修改的成果";
+    if (paper)
+      window.dispatchEvent(
+        new CustomEvent("paper:review", { detail: paper.id }),
+      );
+    const summary = readerDoc
+      ? stopped
+        ? "已停止"
+        : outcome.status === "completed"
+          ? "问答结束"
+          : "问答未完成"
+      : paper
+        ? stopped
+          ? "已停止，未应用副本修改"
+          : outcome.status !== "completed"
+            ? "任务未完成，原稿未变"
+            : info.paperReview
+              ? "待审阅 · " +
+                info.paperReview.files.length +
+                " 个文件，原稿未变"
+              : "对话结束"
+        : stopped
+          ? "任务已停止，已执行的更改会保留"
+          : info.researchWarning
+            ? "成果保存失败"
+            : outcome.status !== "completed"
+              ? "本轮状态 · " + outcome.status
+              : info.artifactCount == null
+                ? "对话结束"
+                : info.artifactCount
+                  ? "已保存 " + info.artifactCount + " 项科研成果"
+                  : "对话结束 · 未检测到新增或修改的成果";
     session.threadId = (outcome.completed as { threadReset?: boolean })
       ?.threadReset
       ? null
@@ -1807,6 +1895,7 @@ async function decide(approval: ApprovalItem, approved: boolean) {
                   });
               }
             "
+            @ask="askReader"
             @open-path="openPath"
             @open-existing="openExisting(t, $event)"
             @project-list="go(home)"
@@ -1854,20 +1943,42 @@ async function decide(approval: ApprovalItem, approved: boolean) {
         >
           <div class="resize" @pointerdown.prevent="resize($event, true)" />
           <div class="agent-heading">
-            <span :title="current.title">{{
-              historyOpen ? "会话历史" : activeSession.title
-            }}</span>
-            <button title="新会话" @click="newSession()"><Plus /></button>
             <button
-              title="会话历史"
-              :aria-expanded="historyOpen"
-              @click="historyOpen = !historyOpen"
+              v-if="desktopRuntime"
+              :aria-pressed="cliOpen"
+              :title="cliOpen ? '返回 Agent' : '原生 CLI'"
+              @click="cliOpen = !cliOpen; historyOpen = false"
             >
-              <History />
+              <template v-if="cliOpen"><ArrowLeft /> Agent</template>
+              <template v-else>原生 CLI</template>
             </button>
+            <template v-if="cliOpen">
+              <button v-if="pageApprovals" @click="showApproval">待审批</button>
+              <div id="native-cli-toolbar" />
+            </template>
+            <template v-else>
+              <span :title="current.title">{{
+                historyOpen ? "会话历史" : activeSession.title
+              }}</span>
+              <button title="新会话" @click="newSession()"><Plus /></button>
+              <button
+                title="会话历史"
+                :aria-expanded="historyOpen"
+                @click="historyOpen = !historyOpen"
+              >
+                <History />
+              </button>
+            </template>
             <button title="关闭侧栏" @click="panel = false"><X /></button>
           </div>
-          <aside v-if="historyOpen" class="session-list">
+          <NativeCli
+            v-for="[key] in cliPages" :key="key"
+            v-show="cliOpen && key === cliKey"
+            :visible="panel && cliOpen && key === cliKey"
+            :root="key === cliKey && activeModeId === 'writing' ? latexView?.project?.rootPath : undefined"
+            :blocked="running || (activeModeId === 'writing' && !!(latexView?.dirty || latexView?.saving))"
+          />
+          <aside v-if="historyOpen && !cliOpen" class="session-list">
             <p v-if="!filteredSessions.length">暂无匹配会话</p>
             <input v-model="sessionSearch" placeholder="搜索会话" />
             <button @click="archive = !archive">
@@ -1929,7 +2040,7 @@ async function decide(approval: ApprovalItem, approved: boolean) {
           </aside>
 
           <CodexWorkspace
-            v-show="!historyOpen"
+            v-show="!historyOpen && !cliOpen"
             class="docked"
             :key="activeSessionId"
             ref="codexWorkspace"
@@ -1939,7 +2050,22 @@ async function decide(approval: ApprovalItem, approved: boolean) {
             :running="running"
             :status-text="statusText"
           >
-            <template v-if="activeModeId === 'writing'" #starters>
+            <template v-if="activeModeId === 'paper'" #starters>
+              <div class="writing-starters">
+                <button
+                  v-for="task in [
+                    '总结全文，标明页码',
+                    '研究方法与创新点',
+                    '实验设计与局限',
+                  ]"
+                  :key="task"
+                  @click="askReader(task)"
+                >
+                  {{ task }}
+                </button>
+              </div>
+            </template>
+            <template v-else-if="activeModeId === 'writing'" #starters>
               <div class="writing-starters">
                 <button
                   v-for="task in [
@@ -1961,6 +2087,7 @@ async function decide(approval: ApprovalItem, approved: boolean) {
             </template>
             <TurnComposer
               :key="activeSessionId"
+              :paper="latexView?.project?.name || paperView?.paper?.title"
               :locked="!!current.project"
               :session="activeSessionId"
               v-model:prompt="prompt"

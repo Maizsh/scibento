@@ -11,6 +11,7 @@ import {
 import { activeProjects, type Asset } from "@/composables/useResearch";
 import type { ApprovalMode } from "./permissions";
 const props = defineProps<{
+  paper?: string;
   scope: string;
   running: boolean;
   stopping?: boolean;
@@ -206,7 +207,8 @@ onMounted(draw);
       >
         <Plus :size="17" />
       </button>
-      <label :title="directory || '选择科研项目'"
+      <span v-if="paper" class="paper-name" :title="paper">{{ paper }}</span
+      ><label v-else :title="directory || '选择科研项目'"
         ><Folder :size="14" /><select
           aria-label="科研项目"
           :value="scope"
@@ -250,6 +252,14 @@ onMounted(draw);
   </section>
 </template>
 <style scoped>
+.paper-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
 .composer {
   padding: 10px;
   border-radius: 15px;

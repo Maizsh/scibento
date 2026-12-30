@@ -16,6 +16,7 @@ interface Registered extends LatexProjectSummary {
   mainFile: string;
 }
 export interface Paper extends Manuscript {
+  relocatable: boolean;
   available: boolean;
   preview: boolean;
   last: number;
@@ -70,6 +71,7 @@ export const papers = computed(() => {
       title: pref?.name || old.name || r?.name || m.title,
       star: pref?.star ?? !!old.pinned,
       available: r?.available ?? true,
+      relocatable: !!r?.isExternal && !r.available,
       preview: !!r?.preview,
       template: r?.template || "folder",
       last: Math.max(pref?.last || 0, old.last || 0, r?.updatedAt || 0),

@@ -1,12 +1,5 @@
 <script setup lang="ts">
-import {
-  computed,
-  nextTick,
-  onBeforeUnmount,
-
-  ref,
-  shallowRef,
-} from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
 import { open } from "@tauri-apps/plugin-dialog";
@@ -21,18 +14,14 @@ import {
   Sparkles,
   X,
 } from "lucide-vue-next";
-import PaperChatPane from "./PaperChatPane.vue";
 import PdfReaderPane from "./PdfReaderPane.vue";
 import { extractPaperContent, loadPdfDocument } from "./pdfExtraction";
 import WindowWorkspace from "@/components/workspace/WindowWorkspace.vue";
 import WorkspaceDragHandle from "@/components/workspace/WorkspaceDragHandle.vue";
 import type { WorkspaceWindowDefinition } from "@/components/workspace/context";
 import type {
-  ChatMessage,
   PaperAnnotation,
   PaperDocument,
-  PaperQuestionResponse,
-  PaperQuote,
   PaperSelection,
   RegisterPaperContent,
   TranslationResult,
@@ -46,7 +35,9 @@ type CodexPermissionMode =
 
 const props = withDefaults(
   defineProps<{
-    active?:boolean;compact?:boolean;permissionMode?: CodexPermissionMode;
+    active?: boolean;
+    compact?: boolean;
+    permissionMode?: CodexPermissionMode;
   }>(),
   {
     permissionMode: "default",
@@ -54,8 +45,6 @@ const props = withDefaults(
 );
 
 const windowWorkspace = ref<InstanceType<typeof WindowWorkspace> | null>(null);
-const readerPane = ref<InstanceType<typeof PdfReaderPane> | null>(null);
-const chatPane = ref<InstanceType<typeof PaperChatPane> | null>(null);
 const paper = ref<PaperDocument | null>(null);
 const pdfDocument = shallowRef<PDFDocumentProxy | null>(null);
 let loadingTask: PDFDocumentLoadingTask | null = null;
@@ -64,44 +53,24 @@ const indexing = ref(false);
 const indexingProgress = ref(0);
 const readerError = ref("");
 const annotations = ref<PaperAnnotation[]>([]);
-const messages = ref<ChatMessage[]>([]);
-const chatInput = ref("");
-const chatRunning = ref(false);
-const quotes = ref<PaperQuote[]>([]);
-const coverageLabel = ref("");
 const selection = ref<PaperSelection | null>(null);
 const translation = ref<TranslationResult | null>(null);
 const translationLoading = ref(false);
 const translationError = ref("");
 const copiedTranslation = ref(false);
-let messageId = 1;
-const emit=defineEmits<{"open-path":[path:string]}>()
-
-function createPaperWindows(): WorkspaceWindowDefinition[] {
-  const legacySplit = Number(window.localStorage.getItem("scibento.paperSplit"));
-  const chatWeight =
-    Number.isFinite(legacySplit) && legacySplit >= 28 && legacySplit <= 72
-      ? legacySplit
-      : 42;
-  return [
-    {
-      id: "chat",
-      title: "论文对话",
-      shortLabel: "对话",
-      minWidth: 300,
-      defaultWeight: chatWeight,
-    },
-    {
-      id: "reader",
-      title: "PDF 阅读器",
-      shortLabel: "阅读器",
-      minWidth: 420,
-      defaultWeight: 100 - chatWeight,
-    },
-  ].reverse();
-}
-
-const paperWindows = createPaperWindows();
+const emit = defineEmits<{
+  "open-path": [path: string];
+  ask: [question: string];
+}>();
+const paperWindows: WorkspaceWindowDefinition[] = [
+  {
+    id: "reader",
+    title: "PDF 阅读器",
+    shortLabel: "阅读器",
+    minWidth: 420,
+    defaultWeight: 100,
+  },
+];
 
 const popoverStyle = computed(() => {
   const current = selection.value;
@@ -114,7 +83,8 @@ const popoverStyle = computed(() => {
     window.innerWidth - width / 2 - 12,
     Math.max(width / 2 + 12, rect.left + rect.width / 2),
   );
-  const estimatedHeight = translation.value || translationLoading.value ? 240 : 112;
+  const estimatedHeight =
+    translation.value || translationLoading.value ? 240 : 112;
   let top = rect.bottom + 10;
   if (top + estimatedHeight > window.innerHeight - 12) {
     top = Math.max(64, rect.top - estimatedHeight - 10);
@@ -140,13 +110,6 @@ function errorMessage(error: unknown): string {
   return "操作未能完成";
 }
 
-function coverageFromDocument(document: PaperDocument): string {
-  if (!document.textLayer || document.charCount === 0) {
-    return `扫描版 · 0/${document.pageCount} 页可检索文本`;
-  }
-  return `全文索引 · ${document.pageCount}/${document.pageCount} 页 · ${document.charCount} 字符`;
-}
-
 async function choosePdf() {
   try {
     const selected = await open({
@@ -156,7 +119,7 @@ async function choosePdf() {
     });
     const path = Array.isArray(selected) ? selected[0] : selected;
     if (path) {
-      emit("open-path",path);
+      emit("open-path", path);
     }
   } catch (error) {
     readerError.value = errorMessage(error);
@@ -170,8 +133,6 @@ async function openPdfPath(path: string) {
   loading.value = true;
   indexing.value = false;
   indexingProgress.value = 0;
-  messages.value = [];
-  quotes.value = [];
   annotations.value = [];
   paper.value = null;
   windowWorkspace.value?.activate("reader");
@@ -191,10 +152,13 @@ async function openPdfPath(path: string) {
 
     if (document.indexed && document.pages.length) {
       paper.value = document;
-      coverageLabel.value = coverageFromDocument(document);
-      annotations.value = await invoke<PaperAnnotation[]>("list_paper_annotations", {
-        docId: document.id,
-      });
+
+      annotations.value = await invoke<PaperAnnotation[]>(
+        "list_paper_annotations",
+        {
+          docId: document.id,
+        },
+      );
       return;
     }
 
@@ -217,13 +181,18 @@ async function openPdfPath(path: string) {
       outline: extracted.outline,
       figures: extracted.figures,
     };
-    document = await invoke<PaperDocument>("register_paper_content", { content });
-    paper.value = document;
-    coverageLabel.value = coverageFromDocument(document);
-    indexingProgress.value = 100;
-    annotations.value = await invoke<PaperAnnotation[]>("list_paper_annotations", {
-      docId: document.id,
+    document = await invoke<PaperDocument>("register_paper_content", {
+      content,
     });
+    paper.value = document;
+
+    indexingProgress.value = 100;
+    annotations.value = await invoke<PaperAnnotation[]>(
+      "list_paper_annotations",
+      {
+        docId: document.id,
+      },
+    );
   } catch (error) {
     readerError.value = errorMessage(error);
     paper.value = null;
@@ -271,25 +240,19 @@ function closeSelection() {
   translationLoading.value = false;
 }
 
-function queueQuote(quote: PaperQuote) {
-  if (!quotes.value.some((item) => item.page === quote.page && item.text === quote.text)) {
-    quotes.value.push(quote);
-  }
-}
-
-async function askAboutSelection(explain: boolean) {
+function askAboutSelection(explain: boolean) {
   const current = selection.value;
-  if (!current || !paper.value) {
-    return;
-  }
-  queueQuote({ page: current.page, text: current.text });
+  if (!current) return;
+  emit(
+    "ask",
+    "第 " +
+      current.page +
+      " 页：" +
+      current.text +
+      "\n" +
+      (explain ? "请解释这段内容的含义、关键概念和它在论文中的作用。" : ""),
+  );
   closeSelection();
-  windowWorkspace.value?.activate("chat");
-  await nextTick();
-  chatPane.value?.focusInput();
-  if (explain && !chatRunning.value) {
-    await sendQuestion("请解释这段内容的含义、关键概念，以及它在论文论证中的作用。");
-  }
 }
 
 async function highlightSelection() {
@@ -318,14 +281,17 @@ async function useTranslationInChat() {
   if (!current || !translation.value) {
     return;
   }
-  queueQuote({
-    page: current.page,
-    text: `原文：${current.text}\n译文：${translation.value.text}`,
-  });
+  emit(
+    "ask",
+    "第 " +
+      current.page +
+      " 页原文：" +
+      current.text +
+      "\n译文：" +
+      translation.value.text +
+      "\n",
+  );
   closeSelection();
-  windowWorkspace.value?.activate("chat");
-  await nextTick();
-  chatPane.value?.focusInput();
 }
 
 async function copyTranslation() {
@@ -343,73 +309,10 @@ async function copyTranslation() {
   }
 }
 
-async function sendQuestion(questionOverride?: string) {
-  const question = (questionOverride ?? chatInput.value).trim();
-  if (!paper.value || !question || chatRunning.value) {
-    return;
-  }
-  const usedQuotes = quotes.value.splice(0);
-  messages.value.push({
-    id: messageId++,
-    role: "user",
-    content: question,
-    quotes: usedQuotes,
-  });
-  if (questionOverride === undefined) {
-    chatInput.value = "";
-  }
-  chatRunning.value = true;
-  windowWorkspace.value?.activate("chat");
-
-  try {
-    const response = await invoke<PaperQuestionResponse>("run_paper_question", {
-      request: {
-        docId: paper.value.id,
-        threadId: paper.value.threadId,
-        question,
-        quotes: usedQuotes,
-        permissionMode: props.permissionMode,
-      },
-    });
-    paper.value = {
-      ...paper.value,
-      threadId: response.threadId,
-    };
-    coverageLabel.value = response.coverageLabel;
-    messages.value.push({
-      id: messageId++,
-      role: "assistant",
-      content: response.answer,
-      coverageLabel: response.coverageLabel,
-    });
-  } catch (error) {
-    messages.value.push({
-      id: messageId++,
-      role: "assistant",
-      content: `**请求未能完成**\n\n${errorMessage(error)}`,
-      coverageLabel: coverageLabel.value,
-    });
-  } finally {
-    chatRunning.value = false;
-    await nextTick();
-    chatPane.value?.focusInput();
-  }
-}
-
-function removeQuote(index: number) {
-  quotes.value.splice(index, 1);
-}
-
-async function jumpToPage(page: number) {
-  windowWorkspace.value?.activate("reader");
-  await nextTick();
-  readerPane.value?.jumpToPage(page);
-}
-
 onBeforeUnmount(() => {
   void loadingTask?.destroy();
 });
-defineExpose({ chatRunning,openPdfPath, paper, selection });
+defineExpose({ openPdfPath, paper, selection });
 </script>
 
 <template>
@@ -417,33 +320,12 @@ defineExpose({ chatRunning,openPdfPath, paper, selection });
     <WindowWorkspace
       ref="windowWorkspace"
       :windows="paperWindows"
-      :hidden-ids="compact?['chat']:[]" storage-key="scibento.paperWindowLayout2"
+      storage-key="scibento.paperReaderLayout"
       default-active="reader"
       :compact-breakpoint="920"
     >
-      <template #chat>
-        <PaperChatPane
-          ref="chatPane"
-          v-model:input="chatInput"
-          :paper="paper"
-          :messages="messages"
-          :running="chatRunning"
-          :quotes="quotes"
-          :coverage-label="coverageLabel"
-          @send="sendQuestion"
-          @quick="sendQuestion"
-          @remove-quote="removeQuote"
-          @jump-page="jumpToPage"
-        >
-          <template #drag-handle>
-            <WorkspaceDragHandle window-id="chat" label="移动论文对话窗口" />
-          </template>
-        </PaperChatPane>
-      </template>
-
       <template #reader>
         <PdfReaderPane
-          ref="readerPane"
           :document="paper"
           :pdf-document="pdfDocument"
           :highlights="annotations"
@@ -455,7 +337,10 @@ defineExpose({ chatRunning,openPdfPath, paper, selection });
           @selected="handleSelection"
         >
           <template #drag-handle>
-            <WorkspaceDragHandle window-id="reader" label="移动 PDF 阅读器窗口" />
+            <WorkspaceDragHandle
+              window-id="reader"
+              label="移动 PDF 阅读器窗口"
+            />
           </template>
         </PdfReaderPane>
       </template>
@@ -463,13 +348,16 @@ defineExpose({ chatRunning,openPdfPath, paper, selection });
 
     <Teleport to="body">
       <div
-        v-if="selection&&active"
+        v-if="selection && active"
         class="selection-popover"
         :style="popoverStyle"
         role="dialog"
         aria-label="选中文本操作"
       >
-        <div v-if="!translation && !translationLoading" class="selection-toolbar">
+        <div
+          v-if="!translation && !translationLoading"
+          class="selection-toolbar"
+        >
           <span class="selection-page">第 {{ selection.page }} 页</span>
           <button type="button" @click="translateSelection">
             <Languages :size="16" aria-hidden="true" />
@@ -505,9 +393,16 @@ defineExpose({ chatRunning,openPdfPath, paper, selection });
 
         <template v-if="translation">
           <div class="translation-heading">
-            <span>{{ translation.cached ? "缓存翻译" : translation.provider }}</span>
+            <span>{{
+              translation.cached ? "缓存翻译" : translation.provider
+            }}</span>
             <strong>{{ translation.targetLanguage }}</strong>
-            <button type="button" aria-label="关闭翻译" title="关闭" @click="closeSelection">
+            <button
+              type="button"
+              aria-label="关闭翻译"
+              title="关闭"
+              @click="closeSelection"
+            >
               <X :size="16" />
             </button>
           </div>

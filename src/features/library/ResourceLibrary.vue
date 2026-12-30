@@ -558,7 +558,14 @@ defineExpose({ preview, item, dismiss });
             </select>
             <select v-else v-model="filter" aria-label="资源类型">
               <option value="">全部类型</option>
-              <option v-for="k in Object.keys(icons)" :key="k">{{ k }}</option>
+              <option
+                v-for="k in Object.keys(icons).filter(
+                  (k) => !materials || !['文献', '演示'].includes(k),
+                )"
+                :key="k"
+              >
+                {{ k }}
+              </option>
             </select>
             <button
               v-if="page !== '收藏'"

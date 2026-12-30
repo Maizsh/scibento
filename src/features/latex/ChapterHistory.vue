@@ -15,7 +15,7 @@ const props = defineProps<{
   text: string;
   restore: (value: string) => Promise<boolean>;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; reviews: [] }>();
 const versions = ref<Version[]>([]),
   chosen = ref(""),
   source = ref<string>(),
@@ -89,7 +89,8 @@ function revert() {
     @cancel.prevent="!busy && emit('close')"
   >
     <header>
-      <h2>版本历史</h2>
+      <h2>章节版本</h2>
+      <button :disabled="busy" @click="emit('reviews')">Agent 修改记录</button>
       <span>{{ path }}</span
       ><button title="关闭" :disabled="busy" @click="emit('close')">
         <X :size="17" />

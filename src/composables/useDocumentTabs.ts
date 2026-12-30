@@ -245,7 +245,7 @@ export function useDocumentTabs(scope: Ref<string>) {
 
   async function canCloseWindow() {
     for (const t of docTabs.value) {
-      if (dirty.value.includes(t.id) && !(await beforeClose(t))) return false;
+      if (!(await beforeClose(t))) return false;
     }
     return true;
   }
