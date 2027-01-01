@@ -413,6 +413,32 @@
   flex: none;
   border-left: 1px solid var(--app-border);
 }
+.agent-area:has(> .agent-tools) {
+  grid-template-rows: 40px 38px minmax(0, 1fr);
+}
+.agent-heading.agent-tools {
+  gap: 3px;
+}
+.agent-heading.agent-tools button {
+  flex: 1;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 5px 2px;
+}
+.agent-heading.agent-tools button[aria-pressed="true"] {
+  color: var(--focus);
+  background: var(--tint);
+  font-weight: 600;
+}
+.agent-tools i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--focus);
+}
 .agent-heading span {
   padding-left: 8px;
   color: var(--text-muted);

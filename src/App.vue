@@ -51,7 +51,8 @@ import WorkspaceTabs from "./layout/WorkspaceTabs.vue";
 import CommandPalette from "./layout/CommandPalette.vue";
 import HomeWorkspace from "./features/home/HomeWorkspace.vue";
 import ResourcePreview from "./features/library/ResourcePreview.vue";
-import { ArrowLeft, Plus, Archive, Star, History, X, PenLine } from "lucide-vue-next";
+import { Plus, Archive, Star, History, X, PenLine } from "lucide-vue-next";
+import { tools, selectTool, type ToolPage, type AgentTool } from "./composables/agentTools";
 import TurnComposer from "./features/codex/TurnComposer.vue";
 import ArtifactCards from "./features/artifacts/ArtifactCards.vue";
 import ArtifactDetail from "./features/artifacts/ArtifactDetail.vue";
@@ -204,14 +205,21 @@ const sidebarState = stored<Record<string, boolean>>("agent.open", {});
 const lastChat = stored<Record<string, string>>("agent.last", {});
 const historyOpen = ref(false);
 const NativeCli = defineAsyncComponent(() => import("./features/codex/NativeCli.vue"));
-const cliPages = ref(new Map<string, boolean>());
+const cliPages = ref(new Map<string, ToolPage>());
 const cliKey = computed(() => pageKey(current.value));
-const cliOpen = computed({
-  get: () => !!cliPages.value.get(cliKey.value),
-  set: (value: boolean) => {
-    if (value || cliPages.value.has(cliKey.value)) cliPages.value.set(cliKey.value, value);
-  },
-});
+const toolPage = computed(() => cliPages.value.get(cliKey.value));
+const activeTool = computed(() => toolPage.value?.active ?? "agent");
+const cliOpen = computed(() => activeTool.value !== "agent");
+function switchTool(tool: AgentTool) {
+  historyOpen.value = false;
+  selectTool(cliPages.value, cliKey.value, tool);
+  if (tool === "agent") nextTick(() => editor.value?.focus());
+}
+function toolRunning(tool: AgentTool) {
+  return tool === "agent"
+    ? pageBusy.value
+    : toolPage.value?.terminals.some((item) => item.provider === tool && item.running);
+}
 const panel = computed({
   get: () => !!sidebarState.value[pageKey(current.value)],
   set: (open: boolean) => {
@@ -660,8 +668,7 @@ function resize(e: PointerEvent, end = false) {
   );
 }
 function focusActiveComposer() {
-  cliOpen.value = false;
-  nextTick(() => editor.value?.focus());
+  switchTool("agent");
 }
 function activate(s: SessionItem) {
   activeSessionId.value = s.id;
@@ -1942,16 +1949,19 @@ async function decide(approval: ApprovalItem, approved: boolean) {
           @drop.prevent="dropped"
         >
           <div class="resize" @pointerdown.prevent="resize($event, true)" />
-          <div class="agent-heading">
+          <div v-if="desktopRuntime" class="agent-heading agent-tools" role="group" aria-label="切换助手">
             <button
-              v-if="desktopRuntime"
-              :aria-pressed="cliOpen"
-              :title="cliOpen ? '返回 Agent' : '原生 CLI'"
-              @click="cliOpen = !cliOpen; historyOpen = false"
+              v-for="(name, tool) in tools"
+              :key="tool"
+              :aria-pressed="activeTool === tool"
+              :title="toolRunning(tool) ? name + ' · 运行中' : name"
+              @click="switchTool(tool)"
             >
-              <template v-if="cliOpen"><ArrowLeft /> Agent</template>
-              <template v-else>原生 CLI</template>
+              {{ name }}
+              <i v-if="toolRunning(tool)" role="img" aria-label="运行中" />
             </button>
+          </div>
+          <div class="agent-heading">
             <template v-if="cliOpen">
               <button v-if="pageApprovals" @click="showApproval">待审批</button>
               <div id="native-cli-toolbar" />
@@ -1971,13 +1981,18 @@ async function decide(approval: ApprovalItem, approved: boolean) {
             </template>
             <button title="关闭侧栏" @click="panel = false"><X /></button>
           </div>
-          <NativeCli
-            v-for="[key] in cliPages" :key="key"
-            v-show="cliOpen && key === cliKey"
-            :visible="panel && cliOpen && key === cliKey"
-            :root="key === cliKey && activeModeId === 'writing' ? latexView?.project?.rootPath : undefined"
-            :blocked="running || (activeModeId === 'writing' && !!(latexView?.dirty || latexView?.saving))"
-          />
+          <template v-for="[key, page] in cliPages" :key="key">
+            <NativeCli
+              v-for="terminal in page.terminals"
+              :key="terminal.provider"
+              v-show="key === cliKey && activeTool === terminal.provider"
+              :visible="panel && key === cliKey && activeTool === terminal.provider"
+              :provider="terminal.provider"
+              :root="key === cliKey && activeModeId === 'writing' ? latexView?.project?.rootPath : undefined"
+              :blocked="activeModeId === 'writing' && !!(latexView?.dirty || latexView?.saving)"
+              @running="terminal.running = $event"
+            />
+          </template>
           <aside v-if="historyOpen && !cliOpen" class="session-list">
             <p v-if="!filteredSessions.length">暂无匹配会话</p>
             <input v-model="sessionSearch" placeholder="搜索会话" />

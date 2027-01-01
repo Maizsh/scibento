@@ -1,4 +1,4 @@
-//! Interactive system Codex. No managed profile, prompt rewriting or shell.
+//! Interactive system CLIs. No managed profile, prompt rewriting or shell.
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
     collections::HashMap,
@@ -41,7 +41,14 @@ fn size(cols: u16, rows: u16) -> PtySize {
         pixel_height: 0,
     }
 }
-fn command(root: &Path) -> Result<CommandBuilder, String> {
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Codex,
+    Agy,
+}
+
+fn command(root: &Path, provider: Provider) -> Result<CommandBuilder, String> {
     if !root.is_absolute() || !root.is_dir() {
         return Err("请选择有效的工作目录".into());
     }
@@ -53,11 +60,33 @@ fn command(root: &Path) -> Result<CommandBuilder, String> {
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
     ]);
+    let name = match provider {
+        Provider::Codex => "codex",
+        Provider::Agy => {
+            #[cfg(windows)]
+            let location = ("LOCALAPPDATA", "agy/bin");
+            #[cfg(not(windows))]
+            let location = ("HOME", ".local/bin");
+            if let Some(base) = env::var_os(location.0)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+            {
+                dirs.push(base.join(location.1));
+            }
+            "agy"
+        }
+    };
+    let binary = format!("{name}{}", env::consts::EXE_SUFFIX);
     let exe = dirs
         .iter()
-        .map(|p| p.join(if cfg!(windows) { "codex.exe" } else { "codex" }))
+        .map(|p| p.join(&binary))
         .find(|p| p.is_file())
-        .ok_or("未找到系统 Codex CLI，请检查安装和 PATH")?;
+        .ok_or(match provider {
+            Provider::Codex => "未找到系统 Codex CLI，请检查安装和 PATH",
+            Provider::Agy => {
+                "未找到 Antigravity CLI（agy）。请安装后重试，若修改了 PATH 请重启 SciBento。"
+            }
+        })?;
     let mut cmd = CommandBuilder::new(exe);
     cmd.cwd(root);
     cmd.env("PWD", root);
@@ -71,11 +100,12 @@ fn command(root: &Path) -> Result<CommandBuilder, String> {
 pub fn cli_start(
     state: State<'_, Terminals>,
     root: PathBuf,
+    provider: Option<Provider>,
     cols: u16,
     rows: u16,
     output: Channel<Vec<u8>>,
 ) -> Result<String, String> {
-    let cmd = command(&root)?;
+    let cmd = command(&root, provider.unwrap_or(Provider::Codex))?;
     let pair = native_pty_system()
         .openpty(size(cols, rows))
         .map_err(|e| e.to_string())?;
@@ -158,8 +188,58 @@ mod tests {
     use super::*;
     #[test]
     fn cli_requires_an_existing_absolute_directory() {
-        assert!(command(Path::new(".")).is_err());
-        assert!(command(&env::temp_dir().join(uuid::Uuid::new_v4().to_string())).is_err());
+        assert!(command(Path::new("."), Provider::Agy).is_err());
+        assert!(
+            command(
+                &env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+                Provider::Codex
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn only_supported_cli_names_are_accepted() {
+        for name in ["agy", "codex"] {
+            assert!(serde_json::from_str::<Provider>(&format!("{name:?}")).is_ok());
+        }
+        assert!(serde_json::from_str::<Provider>(r#""agy --help""#).is_err());
+    }
+    #[test]
+    #[ignore = "requires local Codex and Antigravity CLI installations"]
+    fn native_terminals_run_concurrently() {
+        let codex = thread::spawn(|| check_version(Provider::Codex));
+        let agy = thread::spawn(|| check_version(Provider::Agy));
+        codex.join().unwrap();
+        agy.join().unwrap();
+    }
+
+    fn check_version(provider: Provider) {
+        let mut cmd = command(&env::temp_dir(), provider).unwrap();
+        cmd.arg("--version");
+        let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                // ConPTY asks for the cursor position before launching the CLI.
+                // In the app xterm sends this response.
+                if buf[..n].windows(4).any(|w| w == b"\x1b[6n") {
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                }
+            }
+        });
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        for _ in 0..150 {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        panic!("CLI --version timed out");
     }
     #[test]
     fn closing_terminals_disconnects_input() {

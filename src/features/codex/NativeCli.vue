@@ -16,13 +16,18 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { FolderOpen, Square, TerminalSquare, RefreshCw } from "lucide-vue-next";
 
+import { tools, type CliProvider } from "@/composables/agentTools";
+
+const emit = defineEmits<{ running: [value: boolean] }>();
 const props = defineProps<{
+  provider: CliProvider;
   visible: boolean;
   root?: string;
   blocked: boolean;
 }>();
 const { resolvedTheme } = useAppearance();
 const host = ref<HTMLDivElement>();
+const label = computed(() => tools[props.provider]);
 const chosen = ref("");
 const directory = computed(() => chosen.value || props.root || "");
 const liveRoot = ref("");
@@ -32,6 +37,7 @@ const folderName = computed(
 const message = ref("");
 const id = ref("");
 const busy = ref(false);
+watch(() => !!id.value, (value) => emit("running", value));
 let term: Terminal | undefined;
 let observer: ResizeObserver | undefined;
 let disposed = false;
@@ -143,10 +149,11 @@ async function start() {
           .join("\n")
           .trim();
         cleanup();
-        message.value = tail || "Codex 已退出";
+        message.value = tail || `${label.value} 已退出`;
       }
     };
     const session = await invoke<string>("cli_start", {
+      provider: props.provider,
       root: liveRoot.value,
       cols: terminal.cols,
       rows: terminal.rows,
@@ -158,6 +165,7 @@ async function start() {
     if (queued) await invoke("cli_write", { id: session, data: queued });
     focus();
   } catch (error) {
+    if (disposed) return;
     cleanup();
     message.value = String(error);
   }
@@ -165,7 +173,7 @@ async function start() {
 async function stop() {
   const session = id.value;
   if (
-    (await confirm("结束当前 Codex 进程？运行中的任务将中断。", {
+    (await confirm(`结束当前 ${label.value} 进程？运行中的任务将中断。`, {
       title: "原生 CLI",
     })) &&
     session === id.value
@@ -183,19 +191,19 @@ function refresh() {
   <div class="native-cli" @keydown.stop @drop.stop.prevent>
     <div v-if="!id && !busy" class="launch">
       <TerminalSquare :size="26" />
-      <strong>Codex CLI</strong>
+      <strong>{{ label }} CLI</strong>
       <button class="directory" @click="browse" :title="directory">
         <FolderOpen :size="16" />{{ directory || "选择工作目录" }}
       </button>
-      <p>使用系统 Codex 配置，直接修改文件，不经过 SciBento 改稿审阅。</p>
+      <p>使用本机 {{ label }} 配置，直接修改文件，不经过 SciBento 改稿审阅。并行运行时请避免同时编辑同一文件。</p>
       <button class="start" :disabled="!directory || blocked" @click="start">
-        {{ blocked ? "请先保存论文并等待任务完成" : "启动 Codex" }}
+        {{ blocked ? "请先保存论文" : `启动 ${label}` }}
       </button>
     </div>
     <Teleport v-if="visible" to="#native-cli-toolbar">
       <div class="toolbar">
-        <span v-if="!id && !busy">Codex CLI</span>
-        <template v-else>
+        <span>{{ label }} CLI</span>
+        <template v-if="id || busy">
           <span :title="liveRoot">{{ folderName }}</span>
           <button
             v-if="liveRoot === root"
@@ -207,8 +215,8 @@ function refresh() {
           </button>
           <button
             class="stop"
-            title="结束 Codex 进程"
-            aria-label="结束 Codex 进程"
+            :title="`结束 ${label} 进程`"
+            :aria-label="`结束 ${label} 进程`"
             :disabled="busy"
             @click="stop"
           >
@@ -240,6 +248,11 @@ function refresh() {
 }
 .launch strong {
   font-size: 19px;
+}
+.toolbar span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .native-cli button {
   display: flex;
